@@ -2,6 +2,10 @@
 
 The Agent may NOT do arithmetic: all comparisons are delegated to
 :func:`compare_metrics`, which implements exact, deterministic logic.
+
+Statistical anomaly detection (:func:`detect_outliers`) is an optional
+enhancement over the threshold rule — it flags points that deviate from
+the historical distribution shape, not just from the mean.
 """
 
 from __future__ import annotations
@@ -127,6 +131,95 @@ def _baseline_mean(values: list[Any]) -> float | None:
     """Mean of numeric values; None if none are numeric."""
     numeric = [v for v in values if isinstance(v, (int, float))]
     return sum(numeric) / len(numeric) if numeric else None
+
+
+def detect_outliers(
+    product_id: str,
+    metric: str,
+    days: int,
+    current: float | None = None,
+    contamination: float = 0.05,
+) -> dict[str, Any]:
+    """Statistical anomaly detection via Isolation Forest.
+
+    Fits an Isolation Forest on the metric's history and flags points that
+    sit outside the distribution's normal region. Unlike compare_metrics
+    (fixed threshold around the mean), this adapts to the SHAPE of the
+    history — robust to gradual drift, sensitive to shape anomalies.
+
+    Args:
+        product_id: product identifier.
+        metric: metric name.
+        days: lookback window in days.
+        current: optional current value to classify against the fitted
+            model (the most relevant call for monitoring).
+        contamination: expected proportion of outliers in the history
+            (Isolation Forest hyperparameter, default 0.05).
+
+    Returns:
+        {
+            "product_id", "metric", "window_days",
+            "fitted": bool,               # False if too few data points
+            "data_points": int,
+            "history_outliers": [...],    # values flagged as outliers
+            "current_is_outlier": bool | None,
+            "current": float | None,
+            "reason": str                 # human-readable explanation
+        }
+    """
+    db = helpers.get_db()
+    rows = db.query_raw(product_id, metric, days)
+    numeric = [r["value"] for r in rows if isinstance(r["value"], (int, float))]
+
+    if len(numeric) < 10:
+        # Isolation Forest needs enough samples to learn a shape.
+        return {
+            "product_id": product_id,
+            "metric": metric,
+            "window_days": days,
+            "fitted": False,
+            "data_points": len(numeric),
+            "history_outliers": [],
+            "current_is_outlier": None,
+            "current": current,
+            "reason": (
+                f"需要至少 10 个历史数据点才能拟合 Isolation Forest，"
+                f"当前只有 {len(numeric)} 个。"
+            ),
+        }
+
+    from sklearn.ensemble import IsolationForest
+
+    X = [[v] for v in numeric]
+    model = IsolationForest(
+        contamination=contamination, random_state=42, n_estimators=100
+    )
+    preds = model.fit_predict(X)  # 1 = inlier, -1 = outlier
+    outliers = [v for v, p in zip(numeric, preds) if p == -1]
+
+    current_is_outlier: bool | None = None
+    if current is not None:
+        current_is_outlier = bool(model.predict([[float(current)]])[0] == -1)
+
+    return {
+        "product_id": product_id,
+        "metric": metric,
+        "window_days": days,
+        "fitted": True,
+        "data_points": len(numeric),
+        "history_outliers": outliers,
+        "current_is_outlier": current_is_outlier,
+        "current": current,
+        "reason": (
+            f"Isolation Forest 拟合完成（contamination={contamination}）。"
+            f"历史离群点: {outliers or '无'}。"
+            + (
+                f"当前值 {current} 判定为离群。"
+                if current_is_outlier
+                else f"当前值 {current} 处于正常分布内。"
+            )
+        ),
+    }
 
 
 def get_statistics(
@@ -265,6 +358,51 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     "days": {
                         "type": "integer",
                         "description": "Lookback window in days",
+                    },
+                },
+                "required": ["product_id", "metric", "days"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "detect_outliers",
+            "description": (
+                "Statistical anomaly detection with Isolation Forest. "
+                "Flags history values and/or a current value that deviate "
+                "from the distribution SHAPE (not just the mean). Use when "
+                "the history has 10+ data points and the metric drifts "
+                "gradually — complements compare_metrics."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "product_id": {
+                        "type": "string",
+                        "description": "Product identifier",
+                    },
+                    "metric": {
+                        "type": "string",
+                        "description": "Metric name",
+                    },
+                    "days": {
+                        "type": "integer",
+                        "description": "Lookback window in days",
+                    },
+                    "current": {
+                        "type": "number",
+                        "description": (
+                            "Optional current value to classify as "
+                            "outlier / inlier"
+                        ),
+                    },
+                    "contamination": {
+                        "type": "number",
+                        "description": (
+                            "Expected outlier ratio in history "
+                            "(default 0.05)"
+                        ),
                     },
                 },
                 "required": ["product_id", "metric", "days"],

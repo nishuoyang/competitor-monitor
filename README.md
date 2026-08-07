@@ -91,7 +91,7 @@ send_console_alert(message)                  ← 阶段 2 替换为飞书/钉钉
 | 飞书 / 钉钉 Webhook | `tools/notifier.py` `send_webhook_alert`（已实现，`.env` 配 `FLYBOOK_WEBHOOK_URL` / `DINGTALK_WEBHOOK_URL`，均支持 HMAC 加签） |
 | Human-in-the-Loop | `agent/core.py` langgraph `interrupt()`（已实现：仅 critical 暂停，CLI 确认，超时自动拒绝） |
 | Jinja2 报告模板 | `templates/report.md.j2` + `tools/report.py`（已实现，`generate_report` 落盘 `data/reports/`） |
-| Isolation Forest 统计异常检测 | `tools/baseline.py` 扩展 |
+| Isolation Forest 统计异常检测 | `tools/baseline.py` `detect_outliers`（已实现，需 10+ 数据点，`sklearn` 依赖） |
 | 自动化评估（Task Success Rate） | `agent/core.py` 记录每次运行结果 |
 
 ## 数据库表
