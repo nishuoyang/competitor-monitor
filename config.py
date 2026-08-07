@@ -1,0 +1,33 @@
+"""Central configuration for the competitor monitor agent.
+
+All settings are read from environment variables first (see .env.example),
+falling back to the defaults below.
+"""
+
+import os
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# --- OpenAI ---
+OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
+OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+OPENAI_BASE_URL: str = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+OPENAI_MAX_TOKENS: int = int(os.getenv("OPENAI_MAX_TOKENS", "1024"))
+
+# --- SQLite ---
+DB_PATH: str = os.getenv("DB_PATH", os.path.join(os.path.dirname(__file__), "data", "monitor.db"))
+
+# --- Anomaly thresholds ---
+# Current value deviates from baseline by more than this ratio -> alert.
+THRESHOLD_RATIO: float = float(os.getenv("THRESHOLD_RATIO", "0.1"))
+# Duplicate alerts of the same type for the same product are suppressed within this window (hours).
+DEDUP_WINDOW_HOURS: int = int(os.getenv("DEDUP_WINDOW_HOURS", "24"))
+
+# --- GitHub ---
+# Optional. Without a token, unauthenticated requests are used (rate limit ~60 req/h).
+GITHUB_TOKEN: str = os.getenv("GITHUB_TOKEN", "")
+
+# --- Scheduling (phase 2, reserved) ---
+SCHEDULE_HOUR: int = int(os.getenv("SCHEDULE_HOUR", "9"))

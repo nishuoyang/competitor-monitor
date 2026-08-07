@@ -1,0 +1,97 @@
+# Competitor Monitor Agent
+
+多源数据竞品监控与异常告警 Agent。基于 ReAct + OpenAI Function Calling：LLM 只做决策与编排，所有精确计算和数据操作由确定性代码完成。
+
+## 架构
+
+```
+competitor-monitor/
+├── main.py                  # 入口：手动检查 / 定时调度
+├── agent/
+│   ├── core.py              # ReAct 循环 + 工具分发
+│   └── prompts.py           # System Prompt（"竞品监控分析师"）
+├── tools/
+│   ├── collector.py         # 采集工具（GitHub Release）
+│   ├── baseline.py          # 基线查询 + compare_metrics 精确比较
+│   ├── alert.py             # 告警创建 + 24h 去重
+│   └── notifier.py          # 通知推送（阶段 1：控制台）
+├── collectors/
+│   ├── base.py              # 采集器基类 + 工厂（策略模式）
+│   ├── github_collector.py  # GitHub Release 采集器
+│   └── appstore_collector.py# 预留（阶段 2）
+├── storage/database.py      # SQLite 封装（raw_data / baselines / alerts）
+├── scheduler/job.py         # APScheduler 定时任务（阶段 2）
+├── config.py                # 环境变量配置
+├── .env.example
+└── requirements.txt
+```
+
+## 安装
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env   # 填入 OPENAI_API_KEY
+```
+
+## 使用
+
+```bash
+# 手动巡检一个仓库（采集 → 基线对比 → 异常告警 → 控制台通知）
+python main.py --repo "facebook/react" --check
+
+# 自由任务
+python main.py --task "检查 facebook/react 和 vercel/next.js 的最新版本，对比基线，异常则告警"
+
+# 阶段 2：定时巡检（需 APScheduler）
+python main.py --schedule "facebook/react"
+```
+
+## 数据流
+
+```
+collect_latest_release (GitHub API, tenacity 重试×3)
+        │  {"product_id": "github:facebook/react", "metric": "latest_version",
+        │   "value": "v19.0.0", "collected_at": ...}
+        ▼
+raw_data 表 ──► get_baseline(product_id, metric, days) ──► 均值基线
+        ▼
+compare_metrics(current, baseline, threshold=0.1)  ← 纯代码精确比较，禁止 LLM 计算
+        ▼ 异常？
+create_alert(product_id, severity, detail)   ← 同 product+type 24h 内自动去重
+        ▼
+send_console_alert(message)                  ← 阶段 2 替换为飞书/钉钉 Webhook
+```
+
+## 设计要点
+
+- **采集器策略模式**：统一返回 `{"product_id", "metric", "value", "collected_at"}`，新增数据源只需继承 `Collector` 并在工厂注册。
+- **数值比较全部在代码中**：`compare_metrics` 是唯一比较入口，LLM 不碰数学。
+- **工具 docstring = Function Calling description**：工具函数注释即 OpenAI 工具描述。
+- **tenacity 指数退避**：网络请求最多重试 3 次。
+- **告警去重**：`alerts` 表按 `(product_id, alert_type)` 在去重窗口内抑制重复告警。
+- **单线程 SQLite**：`Database` 内部加锁，供 Agent 循环安全复用。
+
+## 阶段 2 预留接口
+
+| 能力 | 预留位置 |
+| --- | --- |
+| APScheduler 定时巡检 | `scheduler/job.py`（已实现注册函数） |
+| 电商价格 / App Store 采集器 | `collectors/` 继承 `Collector` |
+| 飞书 / 钉钉 Webhook | `tools/notifier.py` 加 `send_webhook_alert` |
+| Human-in-the-Loop | `tools/` 新增 `request_approval` 工具 |
+| Jinja2 报告模板 | `templates/` + 新工具 `generate_report` |
+| Isolation Forest 统计异常检测 | `tools/baseline.py` 扩展 |
+| 自动化评估（Task Success Rate） | `agent/core.py` 记录每次运行结果 |
+
+## 数据库表
+
+| 表 | 用途 | 关键字段 |
+| --- | --- | --- |
+| `raw_data` | 每次采集的原始观测 | product_id, metric, value(JSON), collected_at |
+| `baselines` | 计算好的基线缓存 | (product_id, metric, window_days) 主键, value, updated_at |
+| `alerts` | 告警记录 | product_id, alert_type, severity, detail, created_at |
+
+## 说明
+
+- GitHub API 无 token 时限额 60 次/小时；建议 `.env` 配置 `GITHUB_TOKEN`。
+- App Store 采集器、定时调度为阶段 2 内容，接口已预留但未实现。
