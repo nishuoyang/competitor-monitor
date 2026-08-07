@@ -14,6 +14,10 @@ def create_alert(
 ) -> dict[str, Any]:
     """Create an alert record for a product.
 
+    Deduplicates automatically: if an alert of the same product+type exists
+    within DEDUP_WINDOW_HOURS, the new alert is suppressed AND the existing
+    one escalates — a repeated anomaly (warning → critical) gets noticed.
+
     Args:
         product_id: product identifier, e.g. "github:facebook/react".
         severity: "info" | "warning" | "critical".
@@ -22,23 +26,26 @@ def create_alert(
             Defaults to "anomaly".
 
     Returns:
-        {"alert_id": int, "created": bool} — created is False when a
-        duplicate (same product + type within DEDUP_WINDOW_HOURS) was
-        found and the alert was suppressed.
+        {"alert_id": int, "created": bool, "escalated": bool, "reason": str}
+        created is False when a duplicate (same product + type within
+        DEDUP_WINDOW_HOURS) was found and the alert was suppressed.
     """
     db: Database = helpers.get_db()
     window = config.DEDUP_WINDOW_HOURS
 
     dup = db.find_recent_alert(product_id, alert_type, window)
     if dup is not None:
+        escalated = _escalate_if_repeated(db, dup, severity)
         return {
             "alert_id": dup["id"],
             "created": False,
             "suppressed": True,
             "existing_alert_id": dup["id"],
+            "escalated": escalated,
             "reason": (
                 f"Duplicate alert suppressed: same product+type within "
                 f"last {window}h"
+                + ("; severity escalated to critical" if escalated else "")
             ),
         }
 
@@ -47,8 +54,34 @@ def create_alert(
         "alert_id": alert_id,
         "created": True,
         "suppressed": False,
+        "escalated": False,
         "reason": "Alert recorded",
     }
+
+
+def _escalate_if_repeated(db: Database, dup: dict, new_severity: str) -> bool:
+    """Handle a repeated anomaly within the dedup window.
+
+    - warning repeated -> escalate to critical (persistent anomaly).
+    - critical repeated -> stays critical, but flagged escalated so the
+      caller knows this is a re-confirmation.
+    - info repeated -> no change.
+    """
+    if dup["severity"] == "warning" and new_severity in ("warning", "critical"):
+        db.execute(
+            "UPDATE alerts SET severity = 'critical', "
+            "detail = detail || ' [升级: 同类告警重复出现]' WHERE id = ?",
+            (dup["id"],),
+        )
+        return True
+    if dup["severity"] == "critical":
+        # Re-confirmed critical — mark it but keep the level.
+        db.execute(
+            "UPDATE alerts SET detail = detail || ' [重复确认]' WHERE id = ?",
+            (dup["id"],),
+        )
+        return True
+    return False
 
 
 def check_duplicate_alert(

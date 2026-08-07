@@ -150,3 +150,40 @@ def test_no_alert_routes_through(no_webhook, tmp_db):
     assert pending is None
     assert "完成" in answer
     assert len(tmp_db.execute("SELECT * FROM alerts")) == 0
+
+
+def test_pending_alert_carries_real_alert_id(no_webhook, tmp_db):
+    """pending_alert must merge the create_alert RESPONSE (real DB id),
+    not just the LLM's args."""
+    from agent.core import Agent
+
+    alert = Agent._last_created_alert(
+        [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "create_alert",
+                            "arguments": json.dumps(
+                                {"product_id": "p", "severity": "critical",
+                                 "detail": "d", "alert_type": "t"}
+                            ),
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": json.dumps(
+                    {"alert_id": 42, "created": True, "suppressed": False,
+                     "escalated": False}
+                ),
+            },
+        ]
+    )
+    assert alert["alert_id"] == 42
+    assert alert["suppressed"] is False

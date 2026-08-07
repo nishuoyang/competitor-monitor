@@ -32,6 +32,7 @@ from tools import baseline as baseline_tools
 from tools import collector as collector_tools
 from tools import eval as eval_tools
 from tools import notifier as notifier_tools
+from tools import registry as registry_tools
 from tools import report as report_tools
 
 MAX_STEPS = 15  # ReAct iterations per run, hard cap to bound cost
@@ -69,6 +70,9 @@ _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "send_webhook_alert": notifier_tools.send_webhook_alert,
     "generate_report": report_tools.generate_report,
     "eval_summary": eval_tools.eval_summary,
+    "register_product": registry_tools.register_product,
+    "list_products": registry_tools.list_products,
+    "unregister_product": registry_tools.unregister_product,
 }
 
 
@@ -82,6 +86,7 @@ def _build_tools() -> list[dict[str, Any]]:
         notifier_tools,
         report_tools,
         eval_tools,
+        registry_tools,
     ):
         specs.extend(module.TOOL_SPECS)
     return specs
@@ -213,20 +218,41 @@ class Agent:
 
     @staticmethod
     def _last_created_alert(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
-        """Extract the last create_alert tool call args from the transcript."""
-        last: dict[str, Any] | None = None
+        """Extract the last create_alert tool call from the transcript.
+
+        Merges the call args with the tool response, so the pending alert
+        carries the REAL alert_id from the DB (the LLM's args don't include
+        it). Also surfaces the response's suppressed/escalated flags.
+        """
+        last_args: dict[str, Any] | None = None
+        last_result: dict[str, Any] | None = None
         for msg in messages:
-            if msg.get("role") != "assistant":
-                continue
-            for call in msg.get("tool_calls") or []:
-                if call["function"]["name"] == "create_alert":
-                    try:
-                        args = json.loads(call["function"]["arguments"] or "{}")
-                    except json.JSONDecodeError:
-                        continue
-                    if args:
-                        last = args
-        return last
+            if msg.get("role") == "assistant":
+                for call in msg.get("tool_calls") or []:
+                    if call["function"]["name"] == "create_alert":
+                        try:
+                            args = json.loads(call["function"]["arguments"] or "{}")
+                        except json.JSONDecodeError:
+                            continue
+                        if args:
+                            last_args = args
+            elif msg.get("role") == "tool" and last_args is not None:
+                # The tool result right after a create_alert call.
+                try:
+                    result = json.loads(msg.get("content") or "{}")
+                except json.JSONDecodeError:
+                    result = {}
+                if isinstance(result, dict) and "alert_id" in result:
+                    last_result = result
+
+        if last_args is None:
+            return None
+        alert = dict(last_args)
+        if last_result:
+            alert["alert_id"] = last_result.get("alert_id")
+            alert["suppressed"] = last_result.get("suppressed", False)
+            alert["escalated"] = last_result.get("escalated", False)
+        return alert
 
     # --- nodes ------------------------------------------------------------
 

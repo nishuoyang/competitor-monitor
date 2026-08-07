@@ -59,6 +59,15 @@ CREATE TABLE IF NOT EXISTS eval_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_eval_runs_created
     ON eval_runs(created_at);
+
+CREATE TABLE IF NOT EXISTS monitored_products (
+    product_id TEXT PRIMARY KEY,       -- e.g. "github:facebook/react"
+    source TEXT NOT NULL,              -- collector source: github | ecommerce_demo | appstore | ...
+    args TEXT NOT NULL,                -- JSON args for the collector (e.g. {"owner": "facebook", "repo": "react"})
+    metric TEXT NOT NULL,              -- metric to monitor, e.g. latest_version / price / rating
+    active INTEGER NOT NULL DEFAULT 1, -- 1 = monitored by scheduler, 0 = paused
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -219,6 +228,48 @@ class Database:
             "avg_latency_ms": round(by_success.get(1, {}).get("avg_ms", 0) or 0),
             "max_latency_ms": by_success.get(1, {}).get("max_ms") or 0,
         }
+
+    # --- monitored_products ---
+
+    def upsert_product(
+        self, product_id: str, source: str, args: dict[str, Any], metric: str
+    ) -> None:
+        """Register (or update) a monitored product."""
+        self.execute(
+            "INSERT INTO monitored_products (product_id, source, args, metric, created_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (product_id) DO UPDATE SET "
+            "source = excluded.source, args = excluded.args, metric = excluded.metric, "
+            "active = 1",
+            (
+                product_id,
+                source,
+                json.dumps(args, ensure_ascii=False),
+                metric,
+                datetime.now().isoformat(timespec="seconds"),
+            ),
+        )
+
+    def list_products(self, active_only: bool = True) -> list[dict[str, Any]]:
+        """All monitored products (optionally active only)."""
+        where = "WHERE active = 1" if active_only else ""
+        rows = self.execute(
+            f"SELECT product_id, source, args, metric, active, created_at "
+            f"FROM monitored_products {where} ORDER BY product_id"
+        )
+        for r in rows:
+            try:
+                r["args"] = json.loads(r["args"])
+            except json.JSONDecodeError:
+                pass
+        return rows
+
+    def deactivate_product(self, product_id: str) -> None:
+        """Pause monitoring for a product."""
+        self.execute(
+            "UPDATE monitored_products SET active = 0 WHERE product_id = ?",
+            (product_id,),
+        )
 
     def close(self) -> None:
         with self._lock:

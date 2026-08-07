@@ -43,3 +43,29 @@ def test_check_duplicate_alert(tmp_db):
     r = check_duplicate_alert("p", "price_drop")
     assert r["is_duplicate"] is True
     assert r["existing_alert_id"] > 0
+
+
+def test_repeat_warning_escalates_to_critical(tmp_db):
+    r1 = create_alert("p", "warning", "价格下跌", alert_type="price_drop")
+    r2 = create_alert("p", "warning", "价格再跌", alert_type="price_drop")
+    assert r2["suppressed"] is True
+    assert r2["escalated"] is True
+    row = tmp_db.execute("SELECT severity, detail FROM alerts WHERE id=?", (r1["alert_id"],))[0]
+    assert row["severity"] == "critical"
+    assert "升级" in row["detail"]
+
+
+def test_critical_repeat_stays_critical(tmp_db):
+    r1 = create_alert("p", "critical", "价格暴跌", alert_type="price_drop")
+    r2 = create_alert("p", "critical", "仍在暴跌", alert_type="price_drop")
+    assert r2["escalated"] is True  # repeated critical stays critical
+    row = tmp_db.execute("SELECT severity FROM alerts WHERE id=?", (r1["alert_id"],))[0]
+    assert row["severity"] == "critical"
+
+
+def test_info_repeat_does_not_escalate(tmp_db):
+    r1 = create_alert("p", "info", "小波动", alert_type="price_drop")
+    r2 = create_alert("p", "info", "仍小波动", alert_type="price_drop")
+    assert r2["escalated"] is False
+    row = tmp_db.execute("SELECT severity FROM alerts WHERE id=?", (r1["alert_id"],))[0]
+    assert row["severity"] == "info"

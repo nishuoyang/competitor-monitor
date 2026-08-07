@@ -104,9 +104,18 @@ python main.py --task "检查 facebook/react 和 P1001 的价格" --check
 # critical 告警确认超时（默认 120s，0=无限等）
 python main.py --repo "facebook/react" --check --approval-timeout 60
 
-# 定时巡检（多仓库，Ctrl+C 停止）
-python main.py --schedule "facebook/react" "vercel/next.js"
-python main.py --schedule "facebook/react" --schedule-now   # 启动先跑一轮
+# 定时巡检（APScheduler）—— 基于产品注册表
+# 先注册要监控的产品（source: github / ecommerce_demo / ecommerce_http / appstore）
+python main.py --register "github:facebook/react" github latest_version --product-args '{"owner": "facebook", "repo": "react"}'
+python main.py --register "ecommerce:P1001" ecommerce_demo price
+
+# 查看 / 暂停监控
+python main.py --list-products
+python main.py --unregister "github:facebook/react"
+
+# 启动每日巡检（遍历所有 active 产品，Ctrl+C 停止）
+python main.py --schedule
+python main.py --schedule --schedule-now   # 启动先跑一轮
 ```
 
 **配置**（`.env`）：`OPENAI_API_KEY` 必填；`GITHUB_TOKEN` 建议（匿名 60 次/h）；`FLYBOOK_WEBHOOK_URL/SECRET`、`DINGTALK_WEBHOOK_URL/SECRET` 可选；`THRESHOLD_RATIO` 默认 0.1；`SCHEDULE_HOUR/MINUTE` 定时时间。
@@ -130,6 +139,7 @@ python -m pytest -m network   # +2 项真实 API（GitHub / iTunes）
 | 通知 | `send_console_alert` / `send_webhook_alert` |
 | 报告 | `generate_report` |
 | 评估 | `eval_summary` |
+| 注册表 | `register_product` / `list_products` / `unregister_product` |
 
 ## 🗄️ 数据（SQLite，`data/monitor.db`）
 
@@ -137,8 +147,9 @@ python -m pytest -m network   # +2 项真实 API（GitHub / iTunes）
 | --- | --- |
 | `raw_data` | 每次采集的原始观测（JSON value） |
 | `baselines` | 计算好的基线缓存（按 window_days） |
-| `alerts` | 告警（24h 去重键：product_id + alert_type） |
+| `alerts` | 告警（24h 去重键：product_id + alert_type；warning 重复自动升 critical） |
 | `eval_runs` | 每次运行的成败/延迟（成功率统计） |
+| `monitored_products` | 注册表：调度器监控哪些产品（source/args/metric） |
 
 ## 🧭 项目结构
 

@@ -52,7 +52,10 @@ collect_latest_release (GitHub API, tenacity 重试×3)
 - **SQLite 并发坑**：langgraph 节点在 worker 线程运行，SqliteSaver 必须用**独立连接**（`check_same_thread=False` + `PRAGMA journal_mode=WAL`，见 `_checkpointer`）。共享 Database 连接会触发 `sqlite3.OperationalError: not an error`（flaky），普通连接会触发跨线程错误
 - **HITL 门控**：仅 `severity==critical` 走 `confirm` 节点暂停（`interrupt()`），warning/info 自动通知。LLM 在 `create_alert` 参数里自报 severity，路由节点只读值不判断。CLI 确认在 `main.py` 的 `CliApproval`；调度器用默认 auto-approve
 - 确认后 `resume(decision)` 用 thread_id（按任务消息 hash）恢复 checkpoint（SqliteSaver 持久化）
-- 新增工具三处注册：tools 模块 `TOOL_SPECS` + `agent/core.py` `_TOOL_FUNCTIONS` 分发表 + （若需 agent 调用）prompt 提及。漏第二处 = Agent 报 `Unknown tool`。已注册：collect_*(3)、get_baseline/compare_metrics/get_statistics/detect_outliers、create_alert/check_duplicate_alert、send_console/webhook_alert、generate_report、eval_summary（13 个）
+- 新增工具三处注册：tools 模块 `TOOL_SPECS` + `agent/core.py` `_TOOL_FUNCTIONS` 分发表 + （若需 agent 调用）prompt 提及。漏第二处 = Agent 报 `Unknown tool`。已注册：collect_*(3)、get_baseline/compare_metrics/get_statistics/detect_outliers、create_alert/check_duplicate_alert、send_console/webhook_alert、generate_report、eval_summary、register_product/list_products/unregister_product（16 个）
+- **产品注册表**：`monitored_products` 表（product_id/source/args/metric/active）。调度器遍历注册表生成巡检任务；`--register/--unregister/--list-products` CLI 管理。新增数据源后记得把 source 加进 registry TOOL_SPECS 的 enum
+- **告警升级**：同 product+type 在去重窗口内重复出现，warning 自动升 critical（detail 追加 [升级] 标记）；critical 重复追加 [重复确认]；info 不升
+- **pending_alert 带真实 alert_id**：`_last_created_alert` 合并 create_alert 工具响应（DB 返回的 id/suppressed/escalated），不只 LLM 参数
 - 统计异常检测：`tools/baseline.py` `detect_outliers`（Isolation Forest，需 10+ 历史数据点否则返回 fitted=False；`current` 参数可判当前值是否离群）
 - 自动化评估：每次 `Agent.run()`/`resume()` 完成后自动写 `eval_runs` 表（task/success/error/tool_calls/latency_ms）；`eval_summary` 工具查成功率。失败路径（异常抛出）也记录 success=False
 - 结构化报告：`tools/report.py` 渲染 `templates/report.md.j2`，落盘 `data/reports/`。agent 巡检结束会自动调用 generate_report（prompt 规则 5）

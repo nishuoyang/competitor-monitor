@@ -35,15 +35,35 @@ def parse_args() -> argparse.Namespace:
         help="Run a free-form monitoring task (overrides --repo)",
     )
     parser.add_argument(
+        "--register",
+        nargs=3,
+        metavar=("PRODUCT_ID", "SOURCE", "METRIC"),
+        help='Register a product for scheduled monitoring, e.g. --register "github:facebook/react" github latest_version (args via --product-args)',
+    )
+    parser.add_argument(
+        "--product-args",
+        default="{}",
+        help='JSON args for the collector, e.g. \'{"owner": "facebook", "repo": "react"}\'',
+    )
+    parser.add_argument(
+        "--unregister",
+        metavar="PRODUCT_ID",
+        help="Pause monitoring for a product (keeps history)",
+    )
+    parser.add_argument(
+        "--list-products",
+        action="store_true",
+        help="List registered products",
+    )
+    parser.add_argument(
         "--schedule",
-        metavar="REPO",
-        nargs="+",
-        help='Phase 2: start the daily APScheduler loop. Accepts multiple repos, e.g. --schedule "facebook/react" "vercel/next.js"',
+        action="store_true",
+        help="Start the daily APScheduler loop for all active registered products",
     )
     parser.add_argument(
         "--schedule-now",
         action="store_true",
-        help="Run one check per repo immediately after the scheduler starts (in addition to the daily cron)",
+        help="Run one check per product immediately after the scheduler starts (in addition to the daily cron)",
     )
     parser.add_argument(
         "--approval-timeout",
@@ -58,6 +78,44 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
 
+    # --- registry management ------------------------------------------------
+    if args.register:
+        import json
+
+        from tools.registry import register_product
+
+        product_id, source, metric = args.register
+        try:
+            cargs = json.loads(args.product_args)
+        except json.JSONDecodeError as e:
+            print(f"--product-args must be valid JSON: {e}", file=sys.stderr)
+            return 1
+        try:
+            r = register_product(product_id, source, metric, cargs)
+        except ValueError as e:
+            print(f"Register failed: {e}", file=sys.stderr)
+            return 1
+        print(f"Registered: {r}")
+        return 0
+
+    if args.unregister:
+        from tools.registry import unregister_product
+
+        print(unregister_product(args.unregister))
+        return 0
+
+    if args.list_products:
+        from tools.registry import list_products
+
+        r = list_products(active_only=False)
+        for p in r["products"]:
+            print(
+                f"{'[active]' if p['active'] else '[paused]'} "
+                f"{p['product_id']}  source={p['source']} metric={p['metric']} args={p['args']}"
+            )
+        print(f"{r['count']} product(s)")
+        return 0
+
     if args.schedule:
         # Phase 2 — requires APScheduler (in requirements.txt).
         import logging
@@ -66,6 +124,7 @@ def main() -> int:
         from agent.core import Agent, AgentError
         from apscheduler.schedulers.blocking import BlockingScheduler
         from scheduler.job import register_jobs, run_daily_check
+        from tools.helpers import get_db
 
         logging.basicConfig(
             level=logging.INFO,
@@ -79,18 +138,23 @@ def main() -> int:
             print(f"Scheduler failed to start: {e}", file=sys.stderr)
             return 1
 
+        products = get_db().list_products(active_only=True)
         scheduler = BlockingScheduler()
-        register_jobs(scheduler, args.schedule)
+        try:
+            register_jobs(scheduler)
+        except ValueError as e:
+            print(f"Scheduler failed to start: {e}", file=sys.stderr)
+            return 1
 
         if args.schedule_now:
-            # Run one check per repo immediately, before entering the loop.
-            print(f"Running immediate checks for: {', '.join(args.schedule)}")
-            for repo in args.schedule:
-                run_daily_check(repo)
+            # Run one check per product immediately, before entering the loop.
+            print(f"Running immediate checks for: {', '.join(p['product_id'] for p in products)}")
+            for p in products:
+                run_daily_check(p)
                 time.sleep(1)  # space out GitHub API calls
 
         print(
-            f"Scheduler started for {', '.join(args.schedule)} "
+            f"Scheduler started for {', '.join(p['product_id'] for p in products)} "
             f"(daily at {config.SCHEDULE_HOUR:02d}:{config.SCHEDULE_MINUTE:02d}). Ctrl+C to stop."
         )
         try:
