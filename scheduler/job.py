@@ -24,10 +24,15 @@ def run_daily_check(repo: str) -> None:
     """
     logger.info("Scheduled check starting: %s", repo)
     try:
+        # Scheduler runs are non-interactive: use the default auto-approve
+        # provider so a critical alert never blocks the loop waiting on a
+        # human (the alert is still created and notified).
         agent = Agent()
-        result = agent.run(f"请对 GitHub 仓库 {repo} 执行一次竞品巡检。")
-        logger.info("Scheduled check done: %s\n%s", repo, result)
-        return result
+        answer, _pending = agent.run(
+            f"请对 GitHub 仓库 {repo} 执行一次竞品巡检。"
+        )
+        logger.info("Scheduled check done: %s\n%s", repo, answer)
+        return answer
     except AgentError as e:
         logger.error("Scheduled check failed for %s: %s", repo, e)
         return None

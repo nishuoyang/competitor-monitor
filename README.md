@@ -39,6 +39,9 @@ cp .env.example .env   # 填入 OPENAI_API_KEY
 # 手动巡检一个仓库（采集 → 基线对比 → 异常告警 → 控制台通知）
 python main.py --repo "facebook/react" --check
 
+# critical 告警时 CLI 暂停确认（默认 120s 超时自动拒绝，0=无限等）
+python main.py --repo "facebook/react" --check --approval-timeout 60
+
 # 自由任务
 python main.py --task "检查 facebook/react 和 vercel/next.js 的最新版本，对比基线，异常则告警"
 
@@ -86,7 +89,7 @@ send_console_alert(message)                  ← 阶段 2 替换为飞书/钉钉
 | APScheduler 定时巡检 | `scheduler/job.py`（已实现，`python main.py --schedule`） |
 | 电商价格 / App Store 采集器 | `collectors/ecommerce_collector.py`（已实现，`demo`/`http` 两源）、`collectors/appstore_collector.py`（已实现，iTunes API） |
 | 飞书 / 钉钉 Webhook | `tools/notifier.py` `send_webhook_alert`（已实现，`.env` 配 `FLYBOOK_WEBHOOK_URL` / `DINGTALK_WEBHOOK_URL`，均支持 HMAC 加签） |
-| Human-in-the-Loop | `tools/` 新增 `request_approval` 工具 |
+| Human-in-the-Loop | `agent/core.py` langgraph `interrupt()`（已实现：仅 critical 暂停，CLI 确认，超时自动拒绝） |
 | Jinja2 报告模板 | `templates/` + 新工具 `generate_report` |
 | Isolation Forest 统计异常检测 | `tools/baseline.py` 扩展 |
 | 自动化评估（Task Success Rate） | `agent/core.py` 记录每次运行结果 |

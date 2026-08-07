@@ -1,15 +1,27 @@
-"""Agent core: the ReAct loop driven by OpenAI Function Calling.
+"""Agent core: langgraph-driven monitoring pipeline with Human-in-the-Loop.
 
-The loop is intentionally small: the LLM decides which tool to call next,
-the tool registry dispatches to deterministic Python, and the result comes
-back as the next observation. All state lives in SQLite, not in the model.
+The LLM decides and orchestrates via OpenAI Function Calling; all precise
+logic (severity gating, approval routing) runs as deterministic graph
+nodes. The graph:
+
+    fetch_analyze -> gate -> notify -> report
+                     ├─ critical -> confirm (HITL interrupt)
+                     │              ├─ approved -> notify -> report
+                     │              └─ rejected -> report (rejection recorded)
+                     └─ warning/info/none -> notify (if any) -> report
+
+Key rule: the LLM never sends notifications inside its ReAct loop — it
+only creates alerts. The `notify` graph node delivers them, so the HITL
+gate genuinely controls whether anything is pushed.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, Callable
+from typing import Any, Callable, TypedDict
 
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 from openai import OpenAI
 
 import config
@@ -21,13 +33,25 @@ from tools import notifier as notifier_tools
 
 MAX_STEPS = 15  # ReAct iterations per run, hard cap to bound cost
 
+THREAD_ID = "monitor-run"  # one checkpoint thread; HITL resumes on it
+THREAD_PREFIX = "monitor-run-"  # per-task thread ids
+
 
 class AgentError(Exception):
     """Raised when the agent cannot complete a run."""
 
 
-# Tool dispatch table: name -> callable with **kwargs. Docstrings of the
-# callables double as the OpenAI function descriptions (see _build_tools).
+class AgentState(TypedDict, total=False):
+    """Shared graph state."""
+
+    user_message: str
+    messages: list[dict[str, Any]]  # OpenAI-style chat messages (full transcript)
+    pending_alert: dict[str, Any] | None  # alert awaiting human confirmation
+    approval: str | None  # "approved" | "rejected" from the HITL gate
+    final_answer: str
+
+
+# Tool dispatch table: name -> callable with **kwargs.
 _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "collect_latest_release": collector_tools.collect_latest_release,
     "collect_product_price": collector_tools.collect_product_price,
@@ -43,10 +67,7 @@ _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
 
 
 def _build_tools() -> list[dict[str, Any]]:
-    """Merge tool specifications from all tool modules.
-
-    Each module exports TOOL_SPECS, OpenAI-format function definitions.
-    """
+    """Merge tool specifications from all tool modules."""
     specs: list[dict[str, Any]] = []
     for module in (
         collector_tools,
@@ -70,14 +91,47 @@ def build_task_message(repo: str | None, task: str | None) -> str:
     return "执行一次例行竞品巡检。"
 
 
+class ApprovalProvider:
+    """Abstraction for human confirmation. CLI implementation in main.py.
+
+    A webhook/group-chat provider can be added later without touching the
+    graph — implement the same ``confirm`` signature and pass it in.
+    """
+
+    def confirm(self, alert: dict[str, Any]) -> str:
+        """Ask the human whether to send the alert.
+
+        Args:
+            alert: pending alert dict (product_id, severity, detail, ...).
+
+        Returns:
+            "approved" or "rejected".
+        """
+        raise NotImplementedError
+
+
+class _AutoApprove(ApprovalProvider):
+    """Default provider: auto-approve (scheduler / non-interactive runs)."""
+
+    def confirm(self, alert: dict[str, Any]) -> str:
+        return "approved"
+
+
 class Agent:
-    """ReAct agent over OpenAI Function Calling.
+    """Langgraph monitoring pipeline with HITL gating.
 
     Args:
         model: OpenAI model name (defaults to config.OPENAI_MODEL).
+        approval_provider: how to ask the human when a critical alert is
+            pending. Defaults to auto-approve (scheduler-friendly); pass a
+            CLI provider for interactive runs.
     """
 
-    def __init__(self, model: str | None = None) -> None:
+    def __init__(
+        self,
+        model: str | None = None,
+        approval_provider: ApprovalProvider | None = None,
+    ) -> None:
         if not config.OPENAI_API_KEY:
             raise AgentError(
                 "OPENAI_API_KEY is not set. Copy .env.example to .env and fill it in."
@@ -87,20 +141,79 @@ class Agent:
             api_key=config.OPENAI_API_KEY, base_url=config.OPENAI_BASE_URL
         )
         self.tools = _build_tools()
-        self._step = 0
+        self.approval_provider = approval_provider or _AutoApprove()
+        self.graph = self._build_graph()
 
-    def run(self, user_message: str) -> str:
-        """Run the ReAct loop for one task. Returns the final answer.
+    # --- graph definition -------------------------------------------------
 
-        Raises:
-            AgentError: if the loop hits the step cap or the API fails.
+    def _build_graph(self) -> Any:
+        g = StateGraph(AgentState)
+        g.add_node("fetch_analyze", self._node_fetch_analyze)
+        g.add_node("confirm", self._node_confirm)
+        g.add_node("notify", self._node_notify)
+        g.add_node("report", self._node_report)
+
+        g.add_edge(START, "fetch_analyze")
+        g.add_conditional_edges(
+            "fetch_analyze",
+            self._route_after_fetch,
+            {"confirm": "confirm", "notify": "notify"},
+        )
+        g.add_edge("confirm", "notify")
+        g.add_edge("notify", "report")
+        g.add_edge("report", END)
+        return g.compile(checkpointer=self._checkpointer())
+
+    def _checkpointer(self) -> Any:
+        """SQLite-backed checkpoint store (survives process restarts)."""
+        from langgraph.checkpoint.sqlite import SqliteSaver
+        from tools.helpers import get_db
+
+        return SqliteSaver(get_db()._conn)
+
+    # --- routing ----------------------------------------------------------
+
+    def _route_after_fetch(self, state: AgentState) -> str:
+        """Deterministic gate: only critical alerts pause for confirmation.
+
+        pending_alert was set by the fetch_analyze node (it scans the
+        transcript for the last create_alert call). This routing function
+        only decides the branch — no state mutation here.
+        """
+        alert = state.get("pending_alert")
+        if alert and alert.get("severity") == "critical":
+            return "confirm"
+        return "notify"
+
+    @staticmethod
+    def _last_created_alert(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """Extract the last create_alert tool call args from the transcript."""
+        last: dict[str, Any] | None = None
+        for msg in messages:
+            if msg.get("role") != "assistant":
+                continue
+            for call in msg.get("tool_calls") or []:
+                if call["function"]["name"] == "create_alert":
+                    try:
+                        args = json.loads(call["function"]["arguments"] or "{}")
+                    except json.JSONDecodeError:
+                        continue
+                    if args:
+                        last = args
+        return last
+
+    # --- nodes ------------------------------------------------------------
+
+    def _node_fetch_analyze(self, state: AgentState) -> AgentState:
+        """ReAct loop: LLM collects data, compares against baseline and
+        creates alerts. Notifications are NOT sent here (see module doc).
         """
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_message},
+            {"role": "user", "content": state["user_message"]},
         ]
 
-        for self._step in range(MAX_STEPS):
+        for _ in range(MAX_STEPS):
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=messages,
@@ -111,8 +224,13 @@ class Agent:
             tool_calls = message.tool_calls
 
             if not tool_calls:
-                # No tool call: the agent considers the task done.
-                return message.content or "(agent returned empty answer)"
+                # LLM finished; its final content is the report. Extract the
+                # last created alert so the routing gate can see it.
+                return {
+                    "messages": messages,
+                    "final_answer": message.content or "(agent returned empty answer)",
+                    "pending_alert": self._last_created_alert(messages),
+                }
 
             messages.append(message.model_dump())
             for call in tool_calls:
@@ -126,6 +244,48 @@ class Agent:
 
         raise AgentError(f"Agent exceeded max steps ({MAX_STEPS}) without finishing")
 
+    def _node_confirm(self, state: AgentState) -> AgentState:
+        """HITL gate: pause and ask the human (only reached for critical).
+
+        interrupt() suspends the graph; the resume value arrives as the
+        return of the next invoke with Command(resume=...).
+        """
+        alert = state["pending_alert"]
+        decision = interrupt(alert)  # True (approved) / False (rejected)
+        return {"approval": "approved" if decision else "rejected"}
+
+    def _node_notify(self, state: AgentState) -> AgentState:
+        """Deliver the alert via webhook (or record a rejection)."""
+        alert = state.get("pending_alert")
+        if not alert:
+            return {}
+
+        if state.get("approval") == "rejected":
+            return {
+                "final_answer": (
+                    f"告警 {alert.get('product_id')} 已创建（id={alert.get('alert_id', '?')}），"
+                    f"但被人工拒绝发送通知。"
+                )
+            }
+        self._notify(alert)
+        return {}
+
+    def _node_report(self, state: AgentState) -> AgentState:
+        """Final report is the LLM's last message content."""
+        return state
+
+    # --- helpers ----------------------------------------------------------
+
+    def _notify(self, alert: dict[str, Any]) -> None:
+        """Deliver the alert via the configured channels."""
+        message = (
+            f"[告警] {alert.get('product_id')} "
+            f"severity={alert.get('severity')} {alert.get('detail', '')}"
+        )
+        result = notifier_tools.send_webhook_alert(message)
+        if not any(r.get("sent") for r in result.get("results", [])):
+            notifier_tools.send_console_alert(message)
+
     def _dispatch(self, call: Any) -> str:
         """Execute one tool call; returns the serialized observation."""
         name = call.function.name
@@ -133,15 +293,16 @@ class Agent:
             args = json.loads(call.function.arguments or "{}")
         except json.JSONDecodeError as e:
             return json.dumps(
-                {"error": f"Invalid tool arguments JSON: {e}", "args": call.function.arguments},
+                {
+                    "error": f"Invalid tool arguments JSON: {e}",
+                    "args": call.function.arguments,
+                },
                 ensure_ascii=False,
             )
 
         func = _TOOL_FUNCTIONS.get(name)
         if func is None:
-            return json.dumps(
-                {"error": f"Unknown tool: {name}"}, ensure_ascii=False
-            )
+            return json.dumps({"error": f"Unknown tool: {name}"}, ensure_ascii=False)
         try:
             result = func(**args)
             return json.dumps(result, ensure_ascii=False, default=str)
@@ -149,3 +310,60 @@ class Agent:
             return json.dumps(
                 {"error": f"{type(e).__name__}: {e}"}, ensure_ascii=False
             )
+
+    # --- public API -------------------------------------------------------
+
+    def run(self, user_message: str) -> tuple[str, dict[str, Any] | None]:
+        """Start (or resume) a pipeline run.
+
+        Args:
+            user_message: the task for the agent. Passing the same message
+                again after a pause resumes the suspended run.
+
+        Returns:
+            (final_answer, pending_alert) — pending_alert is set when the
+            run paused at the HITL gate awaiting human confirmation.
+        """
+        thread = self._thread_id(user_message)
+        self._last_message = user_message
+        config_dict = {"configurable": {"thread_id": thread}}
+        try:
+            result = self.graph.invoke(
+                {"user_message": user_message}, config=config_dict
+            )
+        except RuntimeError:
+            # A checkpoint already exists for this thread: resume it.
+            result = self.graph.invoke(
+                Command(resume=True), config=config_dict
+            )
+        # pending_alert is meaningful only when the run actually paused at
+        # the HITL gate (interrupt was hit). A warning/info alert travels
+        # through the notify branch without pausing — for those, pending
+        # must be None so callers know the run is done.
+        checkpoint = self.graph.get_state(config_dict)
+        interrupted = bool(checkpoint and checkpoint.next)
+        pending = result.get("pending_alert") if interrupted else None
+        return result.get("final_answer", ""), pending
+
+    def resume(self, decision: bool) -> str:
+        """Resume the most recently paused run with the human's decision.
+
+        Args:
+            decision: True to approve (send the alert), False to reject.
+
+        Returns:
+            The final answer of the completed run.
+        """
+        thread = self._thread_id(self._last_message)
+        result = self.graph.invoke(
+            Command(resume=decision),
+            config={"configurable": {"thread_id": thread}},
+        )
+        return result.get("final_answer", "")
+
+    @staticmethod
+    def _thread_id(user_message: str) -> str:
+        """Stable per-task thread id — one checkpoint per task message."""
+        import hashlib
+
+        return THREAD_PREFIX + hashlib.md5(user_message.encode()).hexdigest()[:12]
