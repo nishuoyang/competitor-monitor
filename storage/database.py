@@ -47,6 +47,18 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_product_time
     ON alerts(product_id, created_at);
+
+CREATE TABLE IF NOT EXISTS eval_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task TEXT NOT NULL,                -- task message (hashable task identity)
+    success INTEGER NOT NULL,          -- 1 = completed, 0 = failed/errored
+    error TEXT,                        -- error message when failed
+    tool_calls INTEGER NOT NULL,       -- number of tool calls in the run
+    latency_ms INTEGER NOT NULL,       -- wall-clock run duration
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_eval_runs_created
+    ON eval_runs(created_at);
 """
 
 
@@ -162,6 +174,51 @@ class Database:
             (product_id, alert_type, _iso_hours_ago(hours)),
         )
         return rows[0] if rows else None
+
+    # --- eval_runs ---
+
+    def insert_eval_run(
+        self,
+        task: str,
+        success: bool,
+        error: str | None,
+        tool_calls: int,
+        latency_ms: int,
+    ) -> None:
+        """Record one agent run for success-rate evaluation."""
+        self.execute(
+            "INSERT INTO eval_runs (task, success, error, tool_calls, latency_ms, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                task,
+                1 if success else 0,
+                error,
+                tool_calls,
+                latency_ms,
+                datetime.now().isoformat(timespec="seconds"),
+            ),
+        )
+
+    def eval_summary(self, days: int = 7) -> dict[str, Any]:
+        """Aggregate success rate over the last `days` days."""
+        cutoff = _iso_days_ago(days)
+        rows = self.execute(
+            "SELECT success, COUNT(*) AS n, "
+            "AVG(latency_ms) AS avg_ms, MAX(latency_ms) AS max_ms "
+            "FROM eval_runs WHERE created_at >= ? GROUP BY success",
+            (cutoff,),
+        )
+        by_success = {r["success"]: r for r in rows}
+        total = sum(r["n"] for r in rows)
+        success_n = by_success.get(1, {}).get("n", 0)
+        return {
+            "window_days": days,
+            "total_runs": total,
+            "success_runs": success_n,
+            "success_rate": round(success_n / total, 4) if total else None,
+            "avg_latency_ms": round(by_success.get(1, {}).get("avg_ms", 0) or 0),
+            "max_latency_ms": by_success.get(1, {}).get("max_ms") or 0,
+        }
 
     def close(self) -> None:
         with self._lock:

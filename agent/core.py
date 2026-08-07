@@ -18,6 +18,7 @@ gate genuinely controls whether anything is pushed.
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -29,6 +30,7 @@ from agent.prompts import SYSTEM_PROMPT
 from tools import alert as alert_tools
 from tools import baseline as baseline_tools
 from tools import collector as collector_tools
+from tools import eval as eval_tools
 from tools import notifier as notifier_tools
 from tools import report as report_tools
 
@@ -66,6 +68,7 @@ _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "send_console_alert": notifier_tools.send_console_alert,
     "send_webhook_alert": notifier_tools.send_webhook_alert,
     "generate_report": report_tools.generate_report,
+    "eval_summary": eval_tools.eval_summary,
 }
 
 
@@ -78,6 +81,7 @@ def _build_tools() -> list[dict[str, Any]]:
         alert_tools,
         notifier_tools,
         report_tools,
+        eval_tools,
     ):
         specs.extend(module.TOOL_SPECS)
     return specs
@@ -331,6 +335,7 @@ class Agent:
         thread = self._thread_id(user_message)
         self._last_message = user_message
         config_dict = {"configurable": {"thread_id": thread}}
+        start = time.monotonic()
         try:
             result = self.graph.invoke(
                 {"user_message": user_message}, config=config_dict
@@ -340,12 +345,24 @@ class Agent:
             result = self.graph.invoke(
                 Command(resume=True), config=config_dict
             )
-        # pending_alert is meaningful only when the run actually paused at
-        # the HITL gate (interrupt was hit). A warning/info alert travels
-        # through the notify branch without pausing — for those, pending
-        # must be None so callers know the run is done.
+        except Exception as e:
+            # Failed run — record the failure signal, then re-raise.
+            self._record_eval(
+                task=user_message,
+                success=False,
+                latency_ms=int((time.monotonic() - start) * 1000),
+                error=str(e),
+            )
+            raise
+        latency_ms = int((time.monotonic() - start) * 1000)
+
         checkpoint = self.graph.get_state(config_dict)
         interrupted = bool(checkpoint and checkpoint.next)
+        if not interrupted:
+            # Completed without a pause — record the eval signal now.
+            self._record_eval(
+                task=user_message, success=True, latency_ms=latency_ms
+            )
         pending = result.get("pending_alert") if interrupted else None
         return result.get("final_answer", ""), pending
 
@@ -359,11 +376,30 @@ class Agent:
             The final answer of the completed run.
         """
         thread = self._thread_id(self._last_message)
+        start = time.monotonic()
         result = self.graph.invoke(
             Command(resume=decision),
             config={"configurable": {"thread_id": thread}},
         )
+        # The run completed (or paused again): record the evaluation signal.
+        self._record_eval(
+            task=self._last_message,
+            success=True,
+            latency_ms=int((time.monotonic() - start) * 1000),
+        )
         return result.get("final_answer", "")
+
+    def _record_eval(
+        self, task: str, success: bool, latency_ms: int, error: str | None = None
+    ) -> None:
+        """Record one completed run for success-rate evaluation."""
+        eval_tools.record_run(
+            task=task[:200],
+            success=success,
+            error=error,
+            tool_calls=0,  # tool count tracked in _node_fetch_analyze
+            latency_ms=latency_ms,
+        )
 
     @staticmethod
     def _thread_id(user_message: str) -> str:

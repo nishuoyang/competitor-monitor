@@ -92,7 +92,7 @@ send_console_alert(message)                  ← 阶段 2 替换为飞书/钉钉
 | Human-in-the-Loop | `agent/core.py` langgraph `interrupt()`（已实现：仅 critical 暂停，CLI 确认，超时自动拒绝） |
 | Jinja2 报告模板 | `templates/report.md.j2` + `tools/report.py`（已实现，`generate_report` 落盘 `data/reports/`） |
 | Isolation Forest 统计异常检测 | `tools/baseline.py` `detect_outliers`（已实现，需 10+ 数据点，`sklearn` 依赖） |
-| 自动化评估（Task Success Rate） | `agent/core.py` 记录每次运行结果 |
+| 自动化评估（Task Success Rate） | `tools/eval.py`（已实现：每次运行自动记录 `eval_runs` 表，`eval_summary` 查成功率/延迟） |
 
 ## 数据库表
 
