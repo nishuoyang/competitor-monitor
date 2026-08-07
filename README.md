@@ -123,13 +123,13 @@ python main.py --schedule --schedule-now   # 启动先跑一轮
 ## 🧪 测试
 
 ```bash
-python -m pytest              # 46 项本地测试（临时 DB 隔离，~4s）
+python -m pytest              # 64 项本地测试（临时 DB 隔离，~7s）
 python -m pytest -m network   # +2 项真实 API（GitHub / iTunes）
 ```
 
 网络测试默认跳过；HITL 用脚本化 fake LLM 跑**真实 langgraph 图**，零 API 成本。
 
-## 🗂️ 工具清单（13 个）
+## 🗂️ 工具清单（17 个）
 
 | 类别 | 工具 |
 | --- | --- |
@@ -157,12 +157,12 @@ python -m pytest -m network   # +2 项真实 API（GitHub / iTunes）
 competitor-monitor/
 ├── main.py                  # 入口：手动 / 定时
 ├── agent/                   # langgraph 图 + prompt
-├── tools/                   # 13 个确定性工具
+├── tools/                   # 17 个确定性工具
 ├── collectors/              # 采集器（策略模式）
 ├── storage/                 # SQLite 封装
 ├── scheduler/               # APScheduler
 ├── templates/               # Jinja2 报告模板
-├── tests/                   # pytest（48 项）
+├── tests/                   # pytest（64 项）
 └── .github/workflows/       # GitHub Actions CI
 ```
 

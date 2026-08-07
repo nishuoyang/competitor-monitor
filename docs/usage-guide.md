@@ -1,0 +1,274 @@
+# 快速上手：三种数据源巡查全流程
+
+本指南带你从零开始，用这个项目巡查竞品的三类数据：**GitHub Release（版本发布）、电商价格、App Store 评分**。
+所有命令都是复制即用的完整形式，附注释说明每步在干什么、会看到什么。
+
+---
+
+## 0. 这个项目是干什么的（30 秒理解）
+
+一个**竞品监控机器人**。你告诉它盯谁（仓库/商品/App），它每天自动：
+
+1. **采集**数据（调 GitHub API / 价格接口 / iTunes API）
+2. 和**历史基线**对比（30 天均值），偏差超 10% 判异常
+3. **告警**：普通异常直接推送到飞书/钉钉群；严重异常（critical）先**暂停问你**（approve 才发）
+4. 每次巡检生成一份**报告**（Markdown/HTML），记录到 `data/reports/`
+
+> 核心原则：**AI 只做决策，所有计算都是代码做的**。不用担心它算错价格。
+
+---
+
+## 1. 环境准备（一次性）
+
+### 1.1 装依赖
+
+```bash
+# 在项目根目录执行（Windows 用 cmd/PowerShell 或 Git Bash 均可）
+pip install -r requirements.txt
+
+# 装 pytest 以便跑测试验证环境（可选但推荐）
+pip install pytest
+```
+
+### 1.2 配置 .env
+
+```bash
+# 生成配置文件
+cp .env.example .env
+```
+
+然后编辑 `.env`，**必填**：
+
+```
+# ① 必填：你的 AI 模型 API key（支持 OpenAI 或 DeepSeek 等兼容服务）
+OPENAI_API_KEY=sk-xxxxxx
+
+# ② 建议：GitHub token，否则匿名调用 1 小时只能 60 次
+GITHUB_TOKEN=ghp_xxxxxx
+```
+
+**可选**（不填也能跑，只是推送走控制台）：
+```
+# 飞书/钉钉群机器人 webhook（群设置里添加"自定义机器人"获得）
+FLYBOOK_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
+FLYBOOK_WEBHOOK_SECRET=xxxx          # 若开启"签名校验"
+DINGTALK_WEBHOOK_URL=https://oapi.dingtalk.com/robot/send?access_token=xxxx
+DINGTALK_WEBHOOK_SECRET=SECxxxxxx
+```
+
+### 1.3 验证环境（30 秒）
+
+```bash
+# 跑全部测试，看到 "64 passed" 说明环境没问题
+python -m pytest
+```
+
+---
+
+## 2. 第一次跑通（最小验证）
+
+```bash
+# 让机器人巡检一次 GitHub 仓库 facebook/react 的最新版本
+python main.py --repo "facebook/react" --check
+```
+
+**你会看到**：
+```
+------------------------------------------------------------
+【检查报告】
+- 目标: github:facebook/react
+- 检查项: 最新版本号（latest_version）
+- 发现: 当前版本 v19.2.8 ...（与 30 天基线对比）
+- 结论: 无异常 / 已告警
+------------------------------------------------------------
+```
+
+如果一切正常，`data/reports/` 下会多一个 `report-时间戳.md` 报告文件。
+
+> **注意**：如果报 `CERTIFICATE_VERIFY_FAILED`，多半是电脑上的加速器（如 Steam++）劫持了网络。退出加速器再试，别改代码。
+
+---
+
+## 3. 三种数据源巡查流程
+
+### 3.1 GitHub Release（版本发布）📦
+
+**适合**：盯开源竞品的发版节奏——发了什么版本、几时发的、发了什么内容。
+
+```bash
+# ① 手动巡检一次（临时看一下，不纳入定时）
+python main.py --repo "facebook/react" --check
+
+# ② 自由任务：一次盯多个仓库，让 AI 综合对比
+python main.py --task "检查 facebook/react 和 vercel/next.js 的最新版本，对比历史，有异常就告警" --check
+
+# ③ 纳入定时巡检（推荐长期用）
+#    product_id 格式: github:仓库名
+#    source 固定为 github，metric 固定为 latest_version
+#    --product-args 传仓库的 owner 和 repo（注意 JSON 引号）
+python main.py --register "github:facebook/react" github latest_version --product-args '{"owner": "facebook", "repo": "react"}'
+python main.py --register "github:vercel/next.js" github latest_version --product-args '{"owner": "vercel", "repo": "next.js"}'
+```
+
+### 3.2 电商价格（SKU 调价监控）💰
+
+**两种价格源**：
+
+| 源 | 说明 | 适用 |
+| --- | --- | --- |
+| `demo` | 内置模拟价格（每天变化但可复现） | **练手/测试**，不连真实电商 |
+| `http` | 调你自己的价格接口 | 接真实电商/内部目录系统 |
+
+**真实价格接口要求**（用 http 源时你的服务需提供）：
+```
+GET {base_url}/products/{sku}/price
+返回: {"price": 123.45, "currency": "CNY"}
+```
+
+**没有现成接口？用项目自带的演示服务**（零依赖，改 CSV 即改价）：
+
+```bash
+# ① 启动价格服务（默认读 scripts/prices.csv，端口 8000）
+python scripts/price_server.py
+
+# ② 验证（另开一个终端）
+curl "http://localhost:8000/products/P1001/price"
+# → {"price": 99.9, "currency": "CNY"}
+
+# ③ 接入巡检（注意：base_url 不带 /api，直接到服务根）
+python main.py --task "检查 SKU P1001 的价格（http 源，base_url 为 http://localhost:8000），与基线对比，异常则告警" --check
+```
+
+- 改 `scripts/prices.csv` 里的价格，**不用重启服务**，下次请求立即生效
+- 服务要常驻（另开终端或 `nohup`），项目巡检时才能访问到
+
+**想要自己的价格服务？** 任何返回上述 JSON 格式的 HTTP 服务都行——可以是爬虫（自己写脚本抓竞品页面）、内部库存系统的 API、或第三方价格数据服务。只要满足契约，项目就接得上。
+
+```bash
+# ① 手动巡检（demo 源，先体验完整流程）
+python main.py --task "检查 SKU P1001 的价格（demo 源），与基线对比，异常则告警" --check
+
+# ② 手动巡检（http 源，接你的真实价格接口）
+python main.py --task "检查 SKU P1001 的价格（http 源，base_url 为 https://catalog.example.com/api），与基线对比，异常则告警" --check
+
+# ③ 纳入定时巡检
+#    product_id 格式: ecommerce:SKU编号
+python main.py --register "ecommerce:P1001" ecommerce_demo price
+python main.py --register "ecommerce:P1001" ecommerce_http price --product-args '{"base_url": "https://catalog.example.com/api", "sku": "P1001"}'
+```
+
+### 3.3 App Store 评分（用户口碑监控）⭐
+
+**适合**：盯竞品 App 的评分变化——口碑崩了往往先于营收出问题。
+
+```bash
+# ① 手动巡检（app_id 是 App Store 里的数字 ID，见下方查找方法）
+python main.py --task "检查 App Store 应用 284882215 的评分，与基线对比，异常则告警" --check
+
+# ② 纳入定时巡检
+python main.py --register "appstore:284882215" appstore rating --product-args '{"app_id": "284882215"}'
+```
+
+**怎么找 app_id**：App Store 网页版打开该 App 的页面，地址栏 URL 里的数字就是，例如：
+`https://apps.apple.com/cn/app/facebook/id284882215` → app_id = `284882215`
+
+---
+
+## 4. 定时巡检（自动每天跑）
+
+注册好产品后（第 3 节 ③ 步），一条命令启动：
+
+```bash
+# 查看已注册的产品（active 的才会被巡检）
+python main.py --list-products
+# 输出示例：
+# [active] github:facebook/react  source=github metric=latest_version args={'owner': 'facebook', 'repo': 'react'}
+# [active] ecommerce:P1001        source=ecommerce_demo metric=price args={}
+# [active] appstore:284882215     source=appstore metric=rating args={'app_id': '284882215'}
+
+# 启动每日自动巡检（默认每天 09:00，可改 .env 的 SCHEDULE_HOUR/SCHEDULE_MINUTE）
+python main.py --schedule
+
+# 想启动时立刻先跑一轮再进入每日循环：
+python main.py --schedule --schedule-now
+
+# 停止：Ctrl+C
+```
+
+**管理注册表**：
+```bash
+# 暂停某个产品的监控（历史数据保留）
+python main.py --unregister "github:facebook/react"
+
+# 重新启用：重新 register 同 product_id 即可
+python main.py --register "github:facebook/react" github latest_version --product-args '{"owner": "facebook", "repo": "react"}'
+```
+
+> 定时任务遇到 critical 告警会**自动放行**（不等人确认），保证无人值守不卡住。
+> 手动 `--check` 才会暂停等你 approve/reject。
+
+---
+
+## 5. 看结果（告警、报告、质量）
+
+### 5.1 告警推送
+
+- 配置了飞书/钉钉 webhook → 异常自动推送到群
+- 没配置 → 打印在控制台
+- **critical 告警**（严重回归，如价格暴跌 50%）：手动巡检时暂停，等你输入：
+
+```
+[HITL] Critical 告警待确认
+  product: ecommerce:P1001
+  detail : 价格下跌 38.42%...
+发送该告警通知？(approve/reject) [reject]:   ← 输入 approve 才推送
+```
+
+- 同一产品同一类型告警 24 小时内只发一次；**重复出现自动升级**（warning→critical）
+
+### 5.2 报告文件
+
+每次巡检生成一份，位置 `data/reports/`：
+```
+report-20260807-231738.md      # Markdown 版
+report-20260807-231738.html    # HTML 版（浏览器打开，样式更好看）
+```
+
+### 5.3 巡检质量（成功率统计）
+
+```bash
+# 查看最近 7 天所有巡检的成功率/平均耗时
+python main.py --task "查询巡检成功率评估" --check
+# 或直接查库：
+python -c "from tools.eval import eval_summary; print(eval_summary(7))"
+```
+
+---
+
+## 6. 萌新常见问题速查
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `CERTIFICATE_VERIFY_FAILED` | 加速器（Steam++ 等）劫持 HTTPS | 退出加速器重试 |
+| `OPENAI_API_KEY is not set` | 没配 .env | `cp .env.example .env` 填 key |
+| GitHub 报 403 | 匿名调用超 60 次/小时 | `.env` 配 `GITHUB_TOKEN` |
+| 飞书 19021 | 群机器人被连续测试触发保护 | 冷却一小时；日常使用不会触发 |
+| 控制台中文乱码 | Windows 显示问题 | 看 `data/reports/` 里的文件（内容正常） |
+| 不知道产品该用什么 source | — | github / ecommerce_demo / ecommerce_http / appstore 四选一 |
+
+---
+
+## 7. 三源对比速查表
+
+| | GitHub Release | 电商价格 | App Store 评分 |
+| --- | --- | --- | --- |
+| product_id | `github:owner/repo` | `ecommerce:SKU` | `appstore:APP_ID` |
+| source | `github` | `ecommerce_demo` / `ecommerce_http` | `appstore` |
+| metric | `latest_version` | `price` | `rating` |
+| 手动一次 | `--repo owner/repo --check` | `--task "检查 SKU xxx..."` | `--task "检查 App id..."` |
+| 注册定时 | `--register "github:o/r" github latest_version --product-args '{"owner": "o", "repo": "r"}'` | `--register "ecommerce:S" ecommerce_demo price` | `--register "appstore:ID" appstore rating --product-args '{"app_id": "ID"}'` |
+| 判异常方式 | 版本回退/异常发版 | 价格偏离基线 10% | 评分偏离基线 |
+
+---
+
+*写于 2026-08-07，对应 commit `b72b2f4` 之后的状态。*

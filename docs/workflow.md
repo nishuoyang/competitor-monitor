@@ -40,28 +40,49 @@ main.py 解析参数 ──► 构造 Agent ──► graph.invoke()
 | --- | --- | --- |
 | `python main.py --repo "facebook/react" --check` | 手动巡检 | 构造任务消息 → 跑完整图 |
 | `python main.py --task "..."` | 自由任务 | 原样作为用户消息 → 跑完整图 |
-| `python main.py --schedule "a/b" "c/d"` | 定时巡检 | 注册 APScheduler cron 任务 → 每天按点触发 `run_daily_check` |
+| `python main.py --schedule` | 定时巡检 | 遍历**产品注册表**（active 产品）→ 每产品注册 APScheduler cron 任务 → 按点触发 |
 
 ### 1.2 参数解析（main.py `parse_args`）
 
 ```
---repo REPO            仓库名，构造标准巡检消息
---task TASK            自由任务文本（覆盖 --repo）
---check                手动触发一次
---schedule REPO...     定时模式（可多仓库）
---schedule-now         启动时立即先跑一轮
---approval-timeout N   HITL 确认超时（秒，0=无限等，默认 120）
+--repo REPO                仓库名，构造标准巡检消息
+--task TASK                自由任务文本（覆盖 --repo）
+--check                    手动触发一次
+--register ID SRC METRIC   注册产品到监控注册表（--product-args 传采集参数 JSON）
+--unregister ID            暂停监控某产品（保留历史）
+--list-products            列出注册产品（含 paused）
+--schedule                 定时模式（无参，遍历注册表 active 产品）
+--schedule-now             启动时立即先跑一轮
+--approval-timeout N       HITL 确认超时（秒，0=无限等，默认 120）
 ```
 
-### 1.3 定时调度（scheduler/job.py）
+### 1.3 产品注册表（tools/registry.py + monitored_products 表）
+
+调度器的数据来源。注册表解耦"监控什么"（DB）与"怎么跑"（agent）：
+
+```
+--register "github:facebook/react" github latest_version \
+    --product-args '{"owner": "facebook", "repo": "react"}'
+    └─► 校验 source 合法（create_collector 探活）→ upsert monitored_products
+        （product_id 主键，重复注册 = 更新配置 + active=1）
+
+--unregister "github:facebook/react"
+    └─► active=0（保留行与历史数据，可从 --list-products 看到 [paused]）
+```
+
+### 1.4 定时调度（scheduler/job.py）
 
 ```
 BlockingScheduler (主进程阻塞)
-  ├─ register_jobs: 每个 repo 一个 cron 任务（SCHEDULE_HOUR:SCHEDULE_MINUTE，默认 09:00）
-  │    └─ job id: "daily-check-{owner}-{repo}"
-  └─ run_daily_check(repo):
+  ├─ register_jobs: 遍历 get_db().list_products(active_only=True)
+  │    └─ 无 active 产品 → ValueError 提示先 --register
+  │    └─ 每产品一个 cron 任务（SCHEDULE_HOUR:SCHEDULE_MINUTE，默认 09:00）
+  │         job id: "daily-check-{product_id 转义}"
+  └─ run_daily_check(product):
         Agent()  ← 默认 auto-approve（定时任务不等人类）
-        agent.run("请对 GitHub 仓库 {repo} 执行一次竞品巡检。")
+        任务消息按注册表字段构造：
+        "对注册产品 {id} 执行例行巡检：用 {source} 源采集 {metric} 指标，
+         与 30 天基线对比，异常则告警。采集参数: {args}"
         异常只记日志，不炸调度器循环
 ```
 
@@ -78,7 +99,7 @@ BlockingScheduler (主进程阻塞)
 创建 OpenAI client (base_url 支持 DeepSeek 等兼容端点)
   │
   ▼
-_build_tools() ──► 合并 6 个 tools 模块的 TOOL_SPECS ──► 13 个工具
+_build_tools() ──► 合并 7 个 tools 模块的 TOOL_SPECS ──► 17 个工具
   │                （collector/baseline/alert/notifier/report/eval）
   ▼
 graph = None ← 惰性编译（首次 run 时才 _build_graph，绑定当前 DB 连接）
@@ -204,7 +225,7 @@ LLM 输出 tool_calls → _dispatch(call)
   └─ 结果作为 role=tool 消息回填 messages
 ```
 
-### 5.2 13 个工具明细
+### 5.2 17 个工具明细
 
 | 工具 | 模块 | 参数 | 返回要点 | 副作用 |
 | --- | --- | --- | --- | --- |
@@ -215,12 +236,16 @@ LLM 输出 tool_calls → _dispatch(call)
 | `compare_metrics` | baseline | current, baseline, threshold=0.1, allow_upward | is_anomaly/direction/deviation_ratio/reason | 无（纯计算） |
 | `get_statistics` | baseline | product_id, metric, days | mean/median/stddev/min/max | 无 |
 | `detect_outliers` | baseline | product_id, metric, days, current, contamination=0.05 | fitted(需10+点)/history_outliers/current_is_outlier | 无（sklearn Isolation Forest） |
-| `create_alert` | alert | product_id, severity, detail, alert_type=anomaly | alert_id/created/suppressed | 写 alerts 表（24h 去重） |
+| `predict_trend` | baseline | product_id, metric, days, horizon=7 | fitted(需3+点)/direction/slope_per_day/predicted_value/change_ratio | 无（线性回归） |
+| `create_alert` | alert | product_id, severity, detail, alert_type=anomaly | alert_id/created/suppressed/**escalated** | 写 alerts 表（24h 去重 + 重复自动升级） |
 | `check_duplicate_alert` | alert | product_id, alert_type, hours | is_duplicate/existing_alert_id | 无 |
 | `send_console_alert` | notifier | message | sent=true | 打印（备用通道） |
-| `send_webhook_alert` | notifier | message, channel=null | results[每通道 sent/skipped/error] | POST 飞书/钉钉（HMAC 加签） |
-| `generate_report` | report | summary, checks, alerts, findings, scope | report_path/chars/template | 写 data/reports/report-时间戳.md |
+| `send_webhook_alert` | notifier | message, channel=null, format=text/rich | results[每通道 sent/skipped/error] | POST 飞书/钉钉（HMAC 加签，sign URL 编码） |
+| `generate_report` | report | summary, checks, alerts, findings, scope, format=md/html | report_path/chars/template/format | 写 data/reports/report-时间戳.(md\|html) |
 | `eval_summary` | eval | days=7 | total/success/success_rate/avg_latency | 无 |
+| `register_product` | registry | product_id, source, metric, args | registered/source/metric/args | 写 monitored_products（source 校验） |
+| `list_products` | registry | active_only=true | products[product_id/source/args/metric/active] | 无 |
+| `unregister_product` | registry | product_id | deactivated/product_id | monitored_products active=0 |
 
 ### 5.3 网络请求约定（所有 HTTP 采集器/通知）
 
@@ -247,25 +272,44 @@ _node_notify(state):
 **飞书/钉钉通道细节**：
 - 飞书：`?timestamp={秒}&sign=base64(hmac(key=timestamp\nsecret, msg=''))`
 - 钉钉：`&timestamp={毫秒}&sign=base64(hmac(key=secret, msg=timestamp\nsecret))`
+- **sign 必须 URL 编码**（`quote(sign, safe='')`）——base64 含 `+` `/` `=`，不编码会被 URL 解码篡改 → 飞书 19021
+- `format="rich"`：飞书发 `post` 卡片（每行一个段落，标题"竞品监控告警"）、钉钉发 markdown 类型
 - 未配置 URL 的通道返回 `skipped`，不报错
+
+---
+
+## 6.5 告警升级（create_alert 内）
+
+同 product+type 在去重窗口（24h）内**重复出现**时，不静默抑制：
+
+```
+重复告警触发时：
+  ├─ 原 severity == warning → 升级为 critical + detail 追加 "[升级: 同类告警重复出现]"
+  ├─ 原 severity == critical → 保持 critical + detail 追加 "[重复确认]"
+  └─ 原 severity == info     → 不变
+返回 escalated: true/false 标记
+```
+
+语义：一次大跌可能是噪音，**同类型反复出现是真实问题的信号**——升级确保重复异常被提升到 HITL 门控（critical 会暂停确认）。
 
 ---
 
 ## 7. 报告阶段（fetch_analyze 内 LLM 调用 generate_report）
 
-LLM 在循环末尾自行调用 `generate_report(summary, checks, alerts, findings, scope)`：
+LLM 在循环末尾自行调用 `generate_report(summary, checks, alerts, findings, scope, format)`：
 
 ```
-templates/report.md.j2 (Jinja2)
+templates/report.md.j2   格式=md    → data/reports/report-YYYYMMDD-HHMMSS.md
+templates/report.html.j2 格式=html  → data/reports/report-YYYYMMDD-HHMMSS.html
   ├─ 执行摘要
   ├─ 检查明细表 (product/metric/current/baseline/deviation/status)
-  ├─ 告警记录
+  ├─ 告警记录（severity 徽章）
   └─ 详细发现
         ▼
-data/reports/report-YYYYMMDD-HHMMSS.md  ← 每次巡检一份
+data/reports/  ← 每次巡检一份
 ```
 
-模板可改不动代码；无数据时渲染空态文案。
+HTML 模板带完整样式（渐变头部、状态色、徽章），可直接浏览器打开分享；飞书富文本推送配 `send_webhook_alert(format="rich")` 组成"HTML 落盘 + 富文本摘要推送"组合。模板可改不动代码；无数据时渲染空态文案。
 
 ---
 
@@ -294,11 +338,12 @@ resume() 完成:
 ```
 Database 单例（tools/helpers.get_db()，线程锁保护）
   │
-  ├─ raw_data   每次采集 1 行：product_id, metric, value(JSON), collected_at
-  ├─ baselines  均值缓存：(product_id, metric, window_days) 主键 upsert
-  ├─ alerts     告警 1 行：product_id, alert_type, severity, detail, created_at
-  │             去重查询：同 product+type 且 created_at ≥ now-24h → 抑制
-  └─ eval_runs  每次运行 1 行：task, success, error, tool_calls, latency_ms
+  ├─ raw_data    每次采集 1 行：product_id, metric, value(JSON), collected_at
+  ├─ baselines   均值缓存：(product_id, metric, window_days) 主键 upsert
+  ├─ alerts      告警 1 行：product_id, alert_type, severity, detail, created_at
+  │              去重查询：同 product+type 且 created_at ≥ now-24h → 抑制 + 升级
+  ├─ eval_runs   每次运行 1 行：task, success, error, tool_calls, latency_ms
+  └─ monitored_products  注册表：product_id, source, args(JSON), metric, active
 ```
 
 所有写操作经 `threading.Lock` 串行化；checkpoint 走**独立连接**（WAL 模式）避免与工具读写抢锁。
@@ -310,7 +355,7 @@ Database 单例（tools/helpers.get_db()，线程锁保护）
 ### 10.1 本地测试
 
 ```
-python -m pytest              # 46 项，临时 DB 隔离，~4s
+python -m pytest              # 64 项，临时 DB 隔离，~7s
 python -m pytest -m network   # +2 项真实 API（GitHub/iTunes）
 ```
 
@@ -318,11 +363,14 @@ python -m pytest -m network   # +2 项真实 API（GitHub/iTunes）
 | 文件 | 测什么 |
 | --- | --- |
 | test_database.py | 建表/CRUD/窗口过滤/upsert/去重过期/eval 聚合 |
-| test_baseline.py | compare_metrics 8 边界/均值/统计/IF 拟合与分类 |
-| test_collectors.py | 工厂注册/demo 确定性/错误路径/落库 |
-| test_notifier.py | 飞书钉钉签名向量/无 URL 跳过/未知通道 |
-| test_alert.py | 创建/去重/不同 type+product 不误杀 |
-| test_report.py | 渲染全 section/空态/文件名 |
+| test_baseline.py | compare_metrics 8 边界/均值/统计/IF 拟合与分类/趋势预测 |
+| test_collectors.py | 工厂注册/demo 确定性（含跨进程）/错误路径/落库 |
+| test_notifier.py | 飞书钉钉签名向量/无 URL 跳过/未知通道/rich payload |
+| test_alert.py | 创建/去重/不同 type+product 不误杀/重复升级 |
+| test_registry.py | 注册/无效源拒绝/upsert/停用保留 |
+| test_report.py | 渲染全 section/空态/文件名/HTML 格式 |
+| test_agent_hitl.py | 真实 langgraph + 脚本化 fake LLM：critical 暂停/approve/reject/warning 直通/无告警/alert_id 合并 |
+| test_eval.py | record+聚合 |
 | test_agent_hitl.py | 真实 langgraph + 脚本化 fake LLM：critical 暂停/approve/reject/warning 直通/无告警 |
 | test_eval.py | record+聚合 |
 
@@ -350,6 +398,8 @@ push/PR → ubuntu-latest × [Python 3.10, 3.12]
 | `Agent exceeded max steps` | ReAct 超过 15 轮 | 提高 MAX_STEPS 或精简任务 |
 | 控制台中文乱码 | Windows GBK 显示 | 日志文件 UTF-8 正常，非 bug |
 | GitHub 403 频发 | 匿名限流 60 次/h | `.env` 配 GITHUB_TOKEN |
+| 飞书 `19021 sign match fail` | **sign 未 URL 编码**（base64 含 +/=） | 已修：`quote(sign, safe='')`；勿误判为限流 |
+| demo 价格跨进程不同 | `hash()` 进程随机种子 | 已修：hashlib.md5 稳定哈希 |
 
 ---
 
@@ -402,4 +452,4 @@ $ python main.py --task "检查 SKU P1001 的价格，异常则告警" --check
 
 ---
 
-*文档版本：2026-08-07，对应 commit `69f1fbd` 之后的工作区状态。*
+*文档版本：2026-08-07，对应 commit `b72b2f4`（趋势预测）之后的工作区状态。*
