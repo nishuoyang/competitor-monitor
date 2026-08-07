@@ -54,7 +54,7 @@ collect_latest_release (GitHub API, tenacity 重试×3)
 
 - `compare_metrics` 是唯一数值比较入口，版本号等字符串指标由 LLM 目测判断（`get_baseline` 对非数值返回 baseline=None）
 - 告警去重：`create_alert` 内部查 `alerts` 表同 product+type 在 `DEDUP_WINDOW_HOURS`（默认24h）内是否已有
-- 阶段2预留：`scheduler/job.py`（已实现，`--schedule` 启动每日巡检）、Webhook、Jinja2 报告、Isolation Forest 均未实现
+- 阶段2预留：`scheduler/job.py`（已实现，`--schedule` 启动每日巡检）、Jinja2 报告、Isolation Forest 均未实现
 
 ## 环境注意事项
 

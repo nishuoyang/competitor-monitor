@@ -1,23 +1,38 @@
-"""Notification tools. Phase 1: console only.
+"""Notification tools. Console (phase 1) + Feishu / DingTalk webhooks.
 
-Phase 2 will add webhook notifiers (Feishu / DingTalk) behind the same
-interface, so the Agent's tool contract stays stable.
+Channels are configured via .env (FLYBOOK_WEBHOOK_URL / DINGTALK_WEBHOOK_URL,
+both with optional HMAC-SHA256 signing secrets). A channel with no webhook
+URL configured is silently skipped, so the same agent code runs anywhere.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import base64
+import time
 from typing import Any
+
+import requests
+from tenacity import (
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
+
+import config
+
+_MAX_MESSAGE = 4000  # cap message length for webhook payloads
 
 
 def send_console_alert(message: str) -> dict[str, Any]:
     """Send an alert message to the console.
 
-    Phase-1 notification channel. Replaced by Feishu/DingTalk webhooks in
-    phase 2 without changing the tool interface.
+    Always available; used for local runs and as a fallback channel.
 
     Args:
-        message: the message text to deliver, composed by the Agent
-            (e.g. a formatted alert summary).
+        message: the message text to deliver.
 
     Returns:
         {"sent": True, "channel": "console", "message_length": int}
@@ -29,6 +44,112 @@ def send_console_alert(message: str) -> dict[str, Any]:
     return {"sent": True, "channel": "console", "message_length": len(message)}
 
 
+def send_webhook_alert(message: str, channel: str | None = None) -> dict[str, Any]:
+    """Deliver an alert message to Feishu and/or DingTalk custom bots.
+
+    Args:
+        message: the message text to deliver.
+        channel: "feishu", "dingtalk", or None to send to every configured
+            channel. An unknown channel raises ValueError.
+
+    Returns:
+        {
+            "channel": "feishu" | "dingtalk" | "all",
+            "results": [{"channel", "sent", "error" | "skipped"}],
+        }
+    """
+    message = message[: _MAX_MESSAGE]
+    if channel and channel not in ("feishu", "dingtalk"):
+        raise ValueError(f"Unknown webhook channel: {channel!r}")
+
+    results: list[dict[str, Any]] = []
+    if channel in (None, "feishu"):
+        results.append(_send_feishu(message))
+    if channel in (None, "dingtalk"):
+        results.append(_send_dingtalk(message))
+
+    return {
+        "channel": channel or "all",
+        "results": results,
+    }
+
+
+def _send_feishu(message: str) -> dict[str, Any]:
+    """Send to a Feishu custom bot; skipped when no URL is configured."""
+    url = config.FLYBOOK_WEBHOOK_URL
+    if not url:
+        return {"channel": "feishu", "sent": False, "skipped": "no webhook URL configured"}
+
+    payload = {"msg_type": "text", "content": {"text": message}}
+    if config.FLYBOOK_WEBHOOK_SECRET:
+        timestamp = str(int(time.time()))
+        url = f"{url}?timestamp={timestamp}&sign={_feishu_sign(timestamp)}"
+    try:
+        resp = _post(url, payload)
+        data = resp
+        ok = data.get("StatusCode") == 0 or data.get("code") == 0
+        if not ok:
+            return {"channel": "feishu", "sent": False, "error": str(data)[:200]}
+        return {"channel": "feishu", "sent": True}
+    except requests.RequestException as e:
+        return {"channel": "feishu", "sent": False, "error": str(e)}
+
+
+def _feishu_sign(timestamp: str) -> str:
+    """HMAC-SHA256 signature: sign(timestamp + "\n" + secret), base64-encoded."""
+    string_to_sign = f"{timestamp}\n{config.FLYBOOK_WEBHOOK_SECRET}"
+    digest = hmac.new(
+        config.FLYBOOK_WEBHOOK_SECRET.encode(),
+        string_to_sign.encode(),
+        hashlib.sha256,
+    ).digest()
+    return base64.b64encode(digest).decode()
+
+
+def _send_dingtalk(message: str) -> dict[str, Any]:
+    """Send to a DingTalk custom bot; skipped when no URL is configured."""
+    url = config.DINGTALK_WEBHOOK_URL
+    if not url:
+        return {"channel": "dingtalk", "sent": False, "skipped": "no webhook URL configured"}
+
+    if config.DINGTALK_WEBHOOK_SECRET:
+        url = f"{url}&timestamp={int(time.time())}&sign={_dingtalk_sign()}"
+    payload = {"msgtype": "text", "text": {"content": message}}
+    try:
+        data = _post(url, payload)
+        ok = data.get("errcode") == 0
+        if not ok:
+            return {"channel": "dingtalk", "sent": False, "error": str(data)[:200]}
+        return {"channel": "dingtalk", "sent": True}
+    except requests.RequestException as e:
+        return {"channel": "dingtalk", "sent": False, "error": str(e)}
+
+
+def _dingtalk_sign() -> str:
+    """DingTalk HMAC-SHA256 signature with the configured secret."""
+    timestamp = str(round(time.time() * 1000))
+    string_to_sign = f"{timestamp}\n{config.DINGTALK_WEBHOOK_SECRET}"
+    digest = hmac.new(
+        config.DINGTALK_WEBHOOK_SECRET.encode(),
+        string_to_sign.encode(),
+        hashlib.sha256,
+    ).digest()
+    return base64.b64encode(digest).decode()
+
+
+@retry(
+    reraise=True,
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=1, max=10),
+    retry=retry_if_exception_type((requests.RequestException,)),
+)
+def _post(url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """POST with tenacity exponential backoff (3 attempts max)."""
+    resp = requests.post(url, json=payload, timeout=15)
+    resp.raise_for_status()
+    return resp.json()
+
+
 # --- registrations -------------------------------------------------------
 
 TOOL_SPECS: list[dict[str, Any]] = [
@@ -37,9 +158,9 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "function": {
             "name": "send_console_alert",
             "description": (
-                "Deliver a notification to the console (phase-1 channel; "
-                "webhooks in phase 2). Compose a concise, structured message "
-                "summarizing the anomaly. Call once per alert."
+                "Deliver a notification to the console. Always available; "
+                "use as the default channel. Compose a concise, structured "
+                "message summarizing the anomaly."
             ),
             "parameters": {
                 "type": "object",
@@ -47,6 +168,36 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     "message": {
                         "type": "string",
                         "description": "The message text to deliver",
+                    },
+                },
+                "required": ["message"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_webhook_alert",
+            "description": (
+                "Deliver a notification to Feishu and/or DingTalk custom "
+                "bots (configured via .env; channels without a webhook URL "
+                "are skipped). Use for real-time push when webhooks are "
+                "configured, otherwise prefer send_console_alert."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "The message text to deliver",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "enum": ["feishu", "dingtalk"],
+                        "description": (
+                            "Target channel: feishu, dingtalk, or omit to "
+                            "send to all configured channels"
+                        ),
                     },
                 },
                 "required": ["message"],

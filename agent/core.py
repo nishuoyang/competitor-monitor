@@ -19,7 +19,7 @@ from tools import baseline as baseline_tools
 from tools import collector as collector_tools
 from tools import notifier as notifier_tools
 
-MAX_STEPS = 8  # ReAct iterations per run, hard cap to bound cost
+MAX_STEPS = 15  # ReAct iterations per run, hard cap to bound cost
 
 
 class AgentError(Exception):
@@ -38,6 +38,7 @@ _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "create_alert": alert_tools.create_alert,
     "check_duplicate_alert": alert_tools.check_duplicate_alert,
     "send_console_alert": notifier_tools.send_console_alert,
+    "send_webhook_alert": notifier_tools.send_webhook_alert,
 }
 
 

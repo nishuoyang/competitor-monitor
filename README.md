@@ -85,7 +85,7 @@ send_console_alert(message)                  ← 阶段 2 替换为飞书/钉钉
 | --- | --- |
 | APScheduler 定时巡检 | `scheduler/job.py`（已实现，`python main.py --schedule`） |
 | 电商价格 / App Store 采集器 | `collectors/ecommerce_collector.py`（已实现，`demo`/`http` 两源）、`collectors/appstore_collector.py`（已实现，iTunes API） |
-| 飞书 / 钉钉 Webhook | `tools/notifier.py` 加 `send_webhook_alert` |
+| 飞书 / 钉钉 Webhook | `tools/notifier.py` `send_webhook_alert`（已实现，`.env` 配 `FLYBOOK_WEBHOOK_URL` / `DINGTALK_WEBHOOK_URL`，均支持 HMAC 加签） |
 | Human-in-the-Loop | `tools/` 新增 `request_approval` 工具 |
 | Jinja2 报告模板 | `templates/` + 新工具 `generate_report` |
 | Isolation Forest 统计异常检测 | `tools/baseline.py` 扩展 |

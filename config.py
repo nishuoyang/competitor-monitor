@@ -29,6 +29,16 @@ DEDUP_WINDOW_HOURS: int = int(os.getenv("DEDUP_WINDOW_HOURS", "24"))
 # Optional. Without a token, unauthenticated requests are used (rate limit ~60 req/h).
 GITHUB_TOKEN: str = os.getenv("GITHUB_TOKEN", "")
 
+# --- Webhook notifications (Feishu / DingTalk) ---
+# Feishu custom bot webhook URL, e.g.
+# https://open.feishu.cn/open-apis/bot/v2/hook/xxxx (optional secret for signing)
+FLYBOOK_WEBHOOK_URL: str = os.getenv("FLYBOOK_WEBHOOK_URL", "")
+FLYBOOK_WEBHOOK_SECRET: str = os.getenv("FLYBOOK_WEBHOOK_SECRET", "")
+# DingTalk custom bot webhook URL, e.g.
+# https://oapi.dingtalk.com/robot/send?access_token=xxxx (optional secret)
+DINGTALK_WEBHOOK_URL: str = os.getenv("DINGTALK_WEBHOOK_URL", "")
+DINGTALK_WEBHOOK_SECRET: str = os.getenv("DINGTALK_WEBHOOK_SECRET", "")
+
 # --- Scheduling ---
 SCHEDULE_HOUR: int = int(os.getenv("SCHEDULE_HOUR", "9"))
 SCHEDULE_MINUTE: int = int(os.getenv("SCHEDULE_MINUTE", "0"))
