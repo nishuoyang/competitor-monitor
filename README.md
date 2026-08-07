@@ -21,6 +21,18 @@ competitor-monitor/
 │   └── appstore_collector.py# 预留（阶段 2）
 ├── storage/database.py      # SQLite 封装（raw_data / baselines / alerts）
 ├── scheduler/job.py         # APScheduler 定时任务（阶段 2）
+├── templates/report.md.j2   # Jinja2 报告模板
+├── tests/                   # pytest 测试套件
+│   ├── conftest.py          # 临时 DB fixture（隔离，不污染 data/）
+│   ├── test_database.py     # 建表 / CRUD / 去重 / eval 聚合
+│   ├── test_baseline.py     # compare_metrics 边界 / Isolation Forest
+│   ├── test_collectors.py   # 采集器工厂 / demo 确定性 / 真实 API（-m network）
+│   ├── test_notifier.py     # 飞书/钉钉签名向量 / 通道跳过
+│   ├── test_alert.py        # 告警创建 / 24h 去重
+│   ├── test_report.py       # 模板渲染 / 落盘
+│   ├── test_agent_hitl.py   # langgraph HITL：critical 暂停 / approve / reject
+│   └── test_eval.py         # 成功率聚合
+├── pytest.ini               # 测试配置（network 标记默认跳过）
 ├── config.py                # 环境变量配置
 ├── .env.example
 └── requirements.txt
@@ -46,8 +58,6 @@ python main.py --repo "facebook/react" --check --approval-timeout 60
 python main.py --task "检查 facebook/react 和 vercel/next.js 的最新版本，对比基线，异常则告警"
 
 # 阶段 2：定时巡检（APScheduler）
-
-```bash
 # 每日 9:00 自动巡检（可多仓库，Ctrl+C 停止）
 python main.py --schedule "facebook/react" "vercel/next.js"
 
@@ -56,6 +66,18 @@ python main.py --schedule "facebook/react" --schedule-now
 ```
 
 时间在 `.env` 配：`SCHEDULE_HOUR` / `SCHEDULE_MINUTE`。单次巡检失败不影响调度器（错误记录日志后继续）。
+
+## 测试
+
+```bash
+pip install pytest
+python -m pytest          # 46 项本地测试（临时 DB 隔离，~4s）
+python -m pytest -m network   # +2 项真实 API 测试（GitHub / iTunes）
+```
+
+- 网络测试（`@pytest.mark.network`）默认跳过，显式 `-m network` 触发
+- 测试用 `tmp_path` 临时 SQLite，不污染 `data/monitor.db`
+- HITL 分支用脚本化 fake LLM 跑真实 langgraph 图，零 API 成本
 
 ## 数据流
 

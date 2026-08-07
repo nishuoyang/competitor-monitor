@@ -150,7 +150,16 @@ class Agent:
         )
         self.tools = _build_tools()
         self.approval_provider = approval_provider or _AutoApprove()
-        self.graph = self._build_graph()
+        # Compiled lazily per run: the checkpointer binds the DB connection
+        # at compile time, so compiling here would pin a stale connection
+        # when tests swap the database between runs.
+        self.graph = None
+
+    def _ensure_graph(self) -> Any:
+        """Compile the graph once per process, binding the current DB."""
+        if self.graph is None:
+            self.graph = self._build_graph()
+        return self.graph
 
     # --- graph definition -------------------------------------------------
 
@@ -173,11 +182,20 @@ class Agent:
         return g.compile(checkpointer=self._checkpointer())
 
     def _checkpointer(self) -> Any:
-        """SQLite-backed checkpoint store (survives process restarts)."""
-        from langgraph.checkpoint.sqlite import SqliteSaver
-        from tools.helpers import get_db
+        """SQLite-backed checkpoint store (survives process restarts).
 
-        return SqliteSaver(get_db()._conn)
+        Dedicated connection with check_same_thread=False (langgraph runs
+        nodes on worker threads) and WAL journal mode so checkpoint writes
+        don't contend with the shared Database connection's file lock.
+        """
+        import sqlite3
+
+        from langgraph.checkpoint.sqlite import SqliteSaver
+
+        conn = sqlite3.connect(config.DB_PATH, check_same_thread=False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        self._checkpoint_conn = conn
+        return SqliteSaver(conn)
 
     # --- routing ----------------------------------------------------------
 
@@ -336,13 +354,14 @@ class Agent:
         self._last_message = user_message
         config_dict = {"configurable": {"thread_id": thread}}
         start = time.monotonic()
+        graph = self._ensure_graph()
         try:
-            result = self.graph.invoke(
+            result = graph.invoke(
                 {"user_message": user_message}, config=config_dict
             )
         except RuntimeError:
             # A checkpoint already exists for this thread: resume it.
-            result = self.graph.invoke(
+            result = graph.invoke(
                 Command(resume=True), config=config_dict
             )
         except Exception as e:
@@ -377,7 +396,7 @@ class Agent:
         """
         thread = self._thread_id(self._last_message)
         start = time.monotonic()
-        result = self.graph.invoke(
+        result = self._ensure_graph().invoke(
             Command(resume=decision),
             config={"configurable": {"thread_id": thread}},
         )

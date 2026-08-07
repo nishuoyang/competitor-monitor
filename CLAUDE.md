@@ -49,6 +49,7 @@ collect_latest_release (GitHub API, tenacity 重试×3)
 - SQLite 单连接 + `threading.Lock`（`storage/database.py`），进程内通过 `tools/helpers.get_db()` 共享单例
 - 网络请求统一 tenacity 指数退避（3 次上限）
 - Agent 是 **langgraph 图**（`agent/core.py`）：`fetch_analyze → (route) → confirm/notify → report`。LLM 在 `_node_fetch_analyze` 的 ReAct 循环里只采集+创建告警，**不发送通知**；`notify` 节点按 `interrupt()` 的 resume 值决定发不发
+- **SQLite 并发坑**：langgraph 节点在 worker 线程运行，SqliteSaver 必须用**独立连接**（`check_same_thread=False` + `PRAGMA journal_mode=WAL`，见 `_checkpointer`）。共享 Database 连接会触发 `sqlite3.OperationalError: not an error`（flaky），普通连接会触发跨线程错误
 - **HITL 门控**：仅 `severity==critical` 走 `confirm` 节点暂停（`interrupt()`），warning/info 自动通知。LLM 在 `create_alert` 参数里自报 severity，路由节点只读值不判断。CLI 确认在 `main.py` 的 `CliApproval`；调度器用默认 auto-approve
 - 确认后 `resume(decision)` 用 thread_id（按任务消息 hash）恢复 checkpoint（SqliteSaver 持久化）
 - 新增工具三处注册：tools 模块 `TOOL_SPECS` + `agent/core.py` `_TOOL_FUNCTIONS` 分发表 + （若需 agent 调用）prompt 提及。漏第二处 = Agent 报 `Unknown tool`。已注册：collect_*(3)、get_baseline/compare_metrics/get_statistics/detect_outliers、create_alert/check_duplicate_alert、send_console/webhook_alert、generate_report、eval_summary（13 个）
