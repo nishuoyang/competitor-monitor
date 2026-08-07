@@ -50,6 +50,43 @@ def test_webhook_unknown_channel():
         send_webhook_alert("hi", channel="slack")
 
 
+def test_sign_is_url_encoded_in_url(monkeypatch):
+    """base64 signs contain + / = which corrupt a raw query string. The
+    sent URL must URL-encode the sign (this was the 19021 root cause)."""
+    import config as cfg
+    from urllib.parse import quote
+
+    monkeypatch.setattr(cfg, "FLYBOOK_WEBHOOK_URL", "https://example.com/hook")
+    monkeypatch.setattr(cfg, "FLYBOOK_WEBHOOK_SECRET", "sec")
+    notifier.config.FLYBOOK_WEBHOOK_URL = "https://example.com/hook"
+    notifier.config.FLYBOOK_WEBHOOK_SECRET = "sec"
+
+    captured = {}
+
+    def fake_post(url, json=None, timeout=None):
+        captured["url"] = url
+        return {"StatusCode": 0, "code": 0}
+
+    monkeypatch.setattr(notifier, "_post", fake_post)
+    notifier._send_feishu("hi")
+
+    url = captured["url"]
+    sign = url.split("sign=")[1]
+    # encoded sign must not contain raw base64 special chars
+    assert "+" not in sign and "/" not in sign and "=" not in sign
+    # and must equal the quoted version of the raw sign
+    import time
+    import hmac as _hmac
+    import hashlib as _hashlib
+    import base64 as _b64
+
+    ts = url.split("timestamp=")[1].split("&")[0]
+    raw = _b64.b64encode(
+        _hmac.new(f"{ts}\nsec".encode(), digestmod=_hashlib.sha256).digest()
+    ).decode()
+    assert sign == quote(raw, safe="")
+
+
 def test_console_alert(monkeypatch):
     captured = []
     monkeypatch.setattr("builtins.print", lambda *a: captured.append(" ".join(map(str, a))))

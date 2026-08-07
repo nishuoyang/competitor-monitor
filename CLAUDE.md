@@ -66,5 +66,6 @@ collect_latest_release (GitHub API, tenacity 重试×3)
 ## 环境注意事项
 
 - **Windows + Steam++ 加速器会劫持 443 并注入自签证书**，导致 requests 报 `CERTIFICATE_VERIFY_FAILED`（curl 正常是假象）。遇到先查进程（`Steam++.Accelerator`）再退出，**禁止用 `verify=False` 绕过**（会泄露 GITHUB_TOKEN 给中间人）
+- **飞书 19021 的根因是 sign 未 URL 编码**：base64 签名含 `+` `/` `=`，直接拼 query 会被解码篡改 → 验签失败。已修（`quote(sign, safe='')`，飞书+钉钉都改）。别再误判为"限流/风控"——之前 2 小时排查就是被这个误导
 - 文件均为 UTF-8 中文注释/文案；Windows 控制台 GBK 下 print 中文可能乱码，属显示问题非 bug
 - `data/monitor.db`、`.env` 不入库（.gitignore 已配）

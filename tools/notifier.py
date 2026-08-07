@@ -12,6 +12,7 @@ import hmac
 import base64
 import time
 from typing import Any
+from urllib.parse import quote
 
 import requests
 from tenacity import (
@@ -83,7 +84,9 @@ def _send_feishu(message: str) -> dict[str, Any]:
     payload = {"msg_type": "text", "content": {"text": message}}
     if config.FLYBOOK_WEBHOOK_SECRET:
         timestamp = str(int(time.time()))
-        url = f"{url}?timestamp={timestamp}&sign={_feishu_sign(timestamp)}"
+        # sign is base64 (may contain + / =) — URL-encode or Feishu's
+        # signature check sees a corrupted value and returns 19021.
+        url = f"{url}?timestamp={timestamp}&sign={quote(_feishu_sign(timestamp), safe='')}"
     try:
         resp = _post(url, payload)
         data = resp
@@ -117,7 +120,7 @@ def _send_dingtalk(message: str) -> dict[str, Any]:
 
     if config.DINGTALK_WEBHOOK_SECRET:
         timestamp = str(round(time.time() * 1000))  # DingTalk requires millisecond precision
-        url = f"{url}&timestamp={timestamp}&sign={_dingtalk_sign(timestamp)}"
+        url = f"{url}&timestamp={timestamp}&sign={quote(_dingtalk_sign(timestamp), safe='')}"
     payload = {"msgtype": "text", "text": {"content": message}}
     try:
         data = _post(url, payload)
