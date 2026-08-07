@@ -79,7 +79,7 @@ def build_agent(alert_args: dict | None) -> Agent:
     agent.tools = []
     agent.client = ScriptedClient(alert_args)
     agent.approval_provider = None
-    agent.graph = agent._build_graph()
+    agent.graph = None  # lazy: compiled on first run with the current DB
     return agent
 
 
