@@ -96,12 +96,15 @@ def _send_feishu(message: str) -> dict[str, Any]:
 
 
 def _feishu_sign(timestamp: str) -> str:
-    """HMAC-SHA256 signature: sign(timestamp + "\n" + secret), base64-encoded."""
+    """Feishu official signing: hmac(key=timestamp\\nsecret, msg='').
+
+    See https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot
+    Note: Feishu's convention is the REVERSE of DingTalk's — here the
+    string-to-sign is the HMAC key, not the message.
+    """
     string_to_sign = f"{timestamp}\n{config.FLYBOOK_WEBHOOK_SECRET}"
     digest = hmac.new(
-        config.FLYBOOK_WEBHOOK_SECRET.encode(),
-        string_to_sign.encode(),
-        hashlib.sha256,
+        string_to_sign.encode(), digestmod=hashlib.sha256
     ).digest()
     return base64.b64encode(digest).decode()
 
