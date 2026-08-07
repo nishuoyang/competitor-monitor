@@ -113,7 +113,8 @@ def _send_dingtalk(message: str) -> dict[str, Any]:
         return {"channel": "dingtalk", "sent": False, "skipped": "no webhook URL configured"}
 
     if config.DINGTALK_WEBHOOK_SECRET:
-        url = f"{url}&timestamp={int(time.time())}&sign={_dingtalk_sign()}"
+        timestamp = str(round(time.time() * 1000))  # DingTalk requires millisecond precision
+        url = f"{url}&timestamp={timestamp}&sign={_dingtalk_sign(timestamp)}"
     payload = {"msgtype": "text", "text": {"content": message}}
     try:
         data = _post(url, payload)
@@ -125,9 +126,8 @@ def _send_dingtalk(message: str) -> dict[str, Any]:
         return {"channel": "dingtalk", "sent": False, "error": str(e)}
 
 
-def _dingtalk_sign() -> str:
-    """DingTalk HMAC-SHA256 signature with the configured secret."""
-    timestamp = str(round(time.time() * 1000))
+def _dingtalk_sign(timestamp: str) -> str:
+    """DingTalk HMAC-SHA256 signature: sign(timestamp_ms + "\\n" + secret)."""
     string_to_sign = f"{timestamp}\n{config.DINGTALK_WEBHOOK_SECRET}"
     digest = hmac.new(
         config.DINGTALK_WEBHOOK_SECRET.encode(),
