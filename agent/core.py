@@ -30,6 +30,7 @@ from tools import alert as alert_tools
 from tools import baseline as baseline_tools
 from tools import collector as collector_tools
 from tools import notifier as notifier_tools
+from tools import report as report_tools
 
 MAX_STEPS = 15  # ReAct iterations per run, hard cap to bound cost
 
@@ -63,6 +64,7 @@ _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "check_duplicate_alert": alert_tools.check_duplicate_alert,
     "send_console_alert": notifier_tools.send_console_alert,
     "send_webhook_alert": notifier_tools.send_webhook_alert,
+    "generate_report": report_tools.generate_report,
 }
 
 
@@ -74,6 +76,7 @@ def _build_tools() -> list[dict[str, Any]]:
         baseline_tools,
         alert_tools,
         notifier_tools,
+        report_tools,
     ):
         specs.extend(module.TOOL_SPECS)
     return specs

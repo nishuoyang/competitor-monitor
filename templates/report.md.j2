@@ -1,0 +1,43 @@
+# 竞品巡检报告
+
+- 生成时间: {{ generated_at }}
+- 巡检范围: {{ scope | default("例行巡检") }}
+- 报告来源: {{ report_source | default("competitor-monitor agent") }}
+
+## 执行摘要
+
+{{ summary }}
+
+## 检查明细
+
+{% if checks %}
+| 目标 | 指标 | 当前值 | 基线值 | 偏离 | 状态 |
+| --- | --- | --- | --- | --- | --- |
+{% for c in checks -%}
+| {{ c.product_id }} | {{ c.metric }} | {{ c.current | default('-') }} | {{ c.baseline | default('-') }} | {{ c.deviation | default('-') }} | {{ c.status }} |
+{% endfor %}
+{% else %}
+（本次巡检未产生检查项）
+{% endif %}
+
+{% if alerts %}
+## 告警记录
+
+{% for a in alerts -%}
+- [{{ a.severity | upper }}] {{ a.product_id }} — {{ a.detail }}
+{% endfor %}
+{% endif %}
+
+{% if findings %}
+## 详细发现
+
+{% for f in findings -%}
+### {{ f.title }}
+
+{{ f.body }}
+
+{% endfor %}
+{% endif %}
+
+---
+*由 competitor-monitor 自动生成*

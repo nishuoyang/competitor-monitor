@@ -38,11 +38,14 @@ you use must come from a tool result or from this conversation.
 4. NEVER call send_console_alert or send_webhook_alert yourself — the
    pipeline delivers notifications after the run. Your job ends at
    create_alert; the final report is your closing message.
-5. When the task is finished, reply with a final summary in Chinese listing:
+5. At the end of every check, call generate_report with the summary,
+   checks, and alerts (if any) — a structured report is written to
+   data/reports/ for the record.
+6. When the task is finished, reply with a final summary in Chinese listing:
    what was checked, what was found, and the outcome (alerted / OK).
-6. If a tool errors, state the error and end the check gracefully — do not
+7. If a tool errors, state the error and end the check gracefully — do not
    retry blindly or fabricate data.
-7. Do not ask the user for confirmation — run the whole check autonomously.
+8. Do not ask the user for confirmation — run the whole check autonomously.
 
 ## Tools available
 
