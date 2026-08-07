@@ -29,6 +29,23 @@ def test_demo_price_deterministic_same_day():
     assert o1["metric"] == "price"
 
 
+def test_demo_price_stable_across_processes():
+    """hash() is randomized per process (PYTHONHASHSEED) — the demo source
+    must use a stable hash or scheduler runs see different prices."""
+    import subprocess
+    import sys
+
+    code = (
+        "from collectors.ecommerce_collector import ECommerceDemoCollector; "
+        "print(ECommerceDemoCollector().collect(sku='P1001')['value'])"
+    )
+    values = {
+        subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout.strip()
+        for _ in range(3)
+    }
+    assert len(values) == 1, f"demo price varies across processes: {values}"
+
+
 def test_demo_price_differs_by_sku():
     c = ECommerceDemoCollector()
     assert c.collect(sku="P1001")["value"] != c.collect(sku="P1002")["value"]

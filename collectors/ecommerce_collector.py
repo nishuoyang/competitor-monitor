@@ -16,6 +16,7 @@ Metrics produced:
 
 from __future__ import annotations
 
+import hashlib
 import random
 from datetime import datetime
 from typing import Any
@@ -98,11 +99,11 @@ class ECommerceDemoCollector(Collector):
             Observation dict with metric "price" (float).
         """
         if base_price is None:
-            base_price = 100.0 + (abs(hash(sku)) % 400)
+            base_price = 100.0 + (_stable_hash(sku) % 400)
         product_id = f"ecommerce:{sku}"
 
         # Deterministic per (sku, date) random walk.
-        seed = abs(hash(f"{sku}:{datetime.now().date().isoformat()}"))
+        seed = _stable_hash(f"{sku}:{datetime.now().date().isoformat()}")
         rng = random.Random(seed)
         price = float(base_price)
         for _ in range(60):  # simulate ~60 days of drift
@@ -113,4 +114,14 @@ class ECommerceDemoCollector(Collector):
         obs = self._observation(product_id, "price", round(price, 2))
         obs["extras"] = {"source": "demo", "base_price": base_price}
         return obs
+
+
+def _stable_hash(text: str) -> int:
+    """Deterministic hash across processes.
+
+    Python's built-in hash() for str is randomized per process
+    (PYTHONHASHSEED), which would make demo prices differ between
+    scheduler runs. hashlib is stable.
+    """
+    return int.from_bytes(hashlib.md5(text.encode("utf-8")).digest()[:8], "big")
 
