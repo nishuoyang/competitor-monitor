@@ -29,5 +29,8 @@ DEDUP_WINDOW_HOURS: int = int(os.getenv("DEDUP_WINDOW_HOURS", "24"))
 # Optional. Without a token, unauthenticated requests are used (rate limit ~60 req/h).
 GITHUB_TOKEN: str = os.getenv("GITHUB_TOKEN", "")
 
-# --- Scheduling (phase 2, reserved) ---
+# --- Scheduling ---
 SCHEDULE_HOUR: int = int(os.getenv("SCHEDULE_HOUR", "9"))
+SCHEDULE_MINUTE: int = int(os.getenv("SCHEDULE_MINUTE", "0"))
+# Run one check per repo immediately when the scheduler starts.
+SCHEDULE_RUN_ON_START: bool = os.getenv("SCHEDULE_RUN_ON_START", "0") == "1"

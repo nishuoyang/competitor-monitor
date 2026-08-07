@@ -34,7 +34,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--schedule",
         metavar="REPO",
-        help="Phase 2: start the APScheduler daily loop for REPO",
+        nargs="+",
+        help='Phase 2: start the daily APScheduler loop. Accepts multiple repos, e.g. --schedule "facebook/react" "vercel/next.js"',
+    )
+    parser.add_argument(
+        "--schedule-now",
+        action="store_true",
+        help="Run one check per repo immediately after the scheduler starts (in addition to the daily cron)",
     )
     return parser.parse_args()
 
@@ -43,13 +49,40 @@ def main() -> int:
     args = parse_args()
 
     if args.schedule:
-        # Phase 2 — requires APScheduler (in requirements.txt, not yet used).
-        from scheduler.job import register_jobs
+        # Phase 2 — requires APScheduler (in requirements.txt).
+        import logging
+        import time
+
+        from agent.core import Agent, AgentError
         from apscheduler.schedulers.blocking import BlockingScheduler
+        from scheduler.job import register_jobs, run_daily_check
+
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        )
+
+        # Fail fast if the API key is missing — don't start a broken loop.
+        try:
+            Agent()
+        except AgentError as e:
+            print(f"Scheduler failed to start: {e}", file=sys.stderr)
+            return 1
 
         scheduler = BlockingScheduler()
-        register_jobs(scheduler, [args.schedule])
-        print(f"Scheduler started for {args.schedule} (hour={config.SCHEDULE_HOUR}). Ctrl+C to stop.")
+        register_jobs(scheduler, args.schedule)
+
+        if args.schedule_now:
+            # Run one check per repo immediately, before entering the loop.
+            print(f"Running immediate checks for: {', '.join(args.schedule)}")
+            for repo in args.schedule:
+                run_daily_check(repo)
+                time.sleep(1)  # space out GitHub API calls
+
+        print(
+            f"Scheduler started for {', '.join(args.schedule)} "
+            f"(daily at {config.SCHEDULE_HOUR:02d}:{config.SCHEDULE_MINUTE:02d}). Ctrl+C to stop."
+        )
         try:
             scheduler.start()
         except (KeyboardInterrupt, SystemExit):

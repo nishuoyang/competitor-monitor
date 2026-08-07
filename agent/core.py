@@ -106,13 +106,14 @@ class Agent:
                 max_tokens=config.OPENAI_MAX_TOKENS,
             )
             message = response.choices[0].message
+            tool_calls = message.tool_calls
 
-            if message.tool_calls is None:
+            if not tool_calls:
                 # No tool call: the agent considers the task done.
                 return message.content or "(agent returned empty answer)"
 
             messages.append(message.model_dump())
-            for call in message.tool_calls:
+            for call in tool_calls:
                 messages.append(
                     {
                         "role": "tool",

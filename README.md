@@ -42,9 +42,17 @@ python main.py --repo "facebook/react" --check
 # 自由任务
 python main.py --task "检查 facebook/react 和 vercel/next.js 的最新版本，对比基线，异常则告警"
 
-# 阶段 2：定时巡检（需 APScheduler）
-python main.py --schedule "facebook/react"
+# 阶段 2：定时巡检（APScheduler）
+
+```bash
+# 每日 9:00 自动巡检（可多仓库，Ctrl+C 停止）
+python main.py --schedule "facebook/react" "vercel/next.js"
+
+# 启动时立即先跑一轮，再进入每日循环
+python main.py --schedule "facebook/react" --schedule-now
 ```
+
+时间在 `.env` 配：`SCHEDULE_HOUR` / `SCHEDULE_MINUTE`。单次巡检失败不影响调度器（错误记录日志后继续）。
 
 ## 数据流
 
@@ -75,7 +83,7 @@ send_console_alert(message)                  ← 阶段 2 替换为飞书/钉钉
 
 | 能力 | 预留位置 |
 | --- | --- |
-| APScheduler 定时巡检 | `scheduler/job.py`（已实现注册函数） |
+| APScheduler 定时巡检 | `scheduler/job.py`（已实现，`python main.py --schedule`） |
 | 电商价格 / App Store 采集器 | `collectors/` 继承 `Collector` |
 | 飞书 / 钉钉 Webhook | `tools/notifier.py` 加 `send_webhook_alert` |
 | Human-in-the-Loop | `tools/` 新增 `request_approval` 工具 |
@@ -94,4 +102,4 @@ send_console_alert(message)                  ← 阶段 2 替换为飞书/钉钉
 ## 说明
 
 - GitHub API 无 token 时限额 60 次/小时；建议 `.env` 配置 `GITHUB_TOKEN`。
-- App Store 采集器、定时调度为阶段 2 内容，接口已预留但未实现。
+- App Store 采集器为阶段 2 预留内容，接口已预留但未实现。
