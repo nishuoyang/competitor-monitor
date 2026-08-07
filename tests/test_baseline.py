@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from tools.baseline import compare_metrics, detect_outliers, get_baseline, get_statistics
+from tools.baseline import (
+    compare_metrics,
+    detect_outliers,
+    get_baseline,
+    get_statistics,
+    predict_trend,
+)
 
 
 class TestCompareMetrics:
@@ -89,3 +95,37 @@ def test_detect_outliers_spot_spike(tmp_db):
     assert r2["current_is_outlier"] is False
     r3 = detect_outliers("p", "price", 30, current=200.0)
     assert r3["current_is_outlier"] is True
+
+
+def test_predict_trend_down(tmp_db):
+    from datetime import datetime, timedelta
+
+    base = datetime(2026, 7, 20)
+    for i in range(15):
+        tmp_db.insert_raw("p", "price", 100 - i * 2.5,
+                          (base + timedelta(days=i)).isoformat(timespec="seconds"))
+    r = predict_trend("p", "price", 30, horizon=7)
+    assert r["fitted"] is True
+    assert r["direction"] == "down"
+    assert r["slope_per_day"] == -2.5
+    assert r["predicted_value"] == 47.5
+    assert r["predicted_change_ratio"] < 0  # negative change
+
+
+def test_predict_trend_up(tmp_db):
+    from datetime import datetime, timedelta
+
+    base = datetime(2026, 7, 20)
+    for i in range(15):
+        tmp_db.insert_raw("p", "price", 50 + i * 3,
+                          (base + timedelta(days=i)).isoformat(timespec="seconds"))
+    r = predict_trend("p", "price", 30)
+    assert r["direction"] == "up"
+    assert r["predicted_value"] > r["last_value"]
+
+
+def test_predict_trend_too_few_points(tmp_db):
+    tmp_db.insert_raw("p", "m", 1.0, "2026-08-01T09:00:00")
+    r = predict_trend("p", "m", 30)
+    assert r["fitted"] is False
+    assert "3" in r["reason"]

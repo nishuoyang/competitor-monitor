@@ -134,7 +134,7 @@ python -m pytest -m network   # +2 项真实 API（GitHub / iTunes）
 | 类别 | 工具 |
 | --- | --- |
 | 采集 | `collect_latest_release` / `collect_product_price` / `collect_appstore_rating` |
-| 分析 | `get_baseline` / `compare_metrics` / `get_statistics` / `detect_outliers` |
+| 分析 | `get_baseline` / `compare_metrics` / `get_statistics` / `detect_outliers` / `predict_trend` |
 | 告警 | `create_alert` / `check_duplicate_alert` |
 | 通知 | `send_console_alert` / `send_webhook_alert` |
 | 报告 | `generate_report`（支持 `format=md/html`） |

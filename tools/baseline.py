@@ -222,6 +222,134 @@ def detect_outliers(
     }
 
 
+def predict_trend(
+    product_id: str,
+    metric: str,
+    days: int,
+    horizon: int = 7,
+) -> dict[str, Any]:
+    """Predict the next values of a metric via linear regression.
+
+    Fits a linear trend on the metric's history and extrapolates
+    `horizon` days ahead. Unlike compare_metrics (point deviation) or
+    detect_outliers (shape anomaly), this gives EARLY WARNING for
+    gradual deterioration — a slow decline that hasn't crossed the
+    threshold yet.
+
+    Args:
+        product_id: product identifier.
+        metric: metric name.
+        days: lookback window in days.
+        horizon: how many days ahead to predict (default 7).
+
+    Returns:
+        {
+            "product_id", "metric", "window_days", "horizon",
+            "fitted": bool,              # False if too few data points
+            "data_points": int,
+            "slope_per_day": float,      # rate of change per day
+            "direction": "up" | "down" | "flat",
+            "last_value": float,
+            "predicted_value": float,    # value at `horizon` days from now
+            "predicted_change_ratio": float,  # (predicted - last) / last
+            "reason": str
+        }
+    """
+    db = helpers.get_db()
+    rows = db.query_raw(product_id, metric, days)
+    numeric = [(r["value"], r["collected_at"]) for r in rows
+               if isinstance(r["value"], (int, float))]
+
+    if len(numeric) < 3:
+        return {
+            "product_id": product_id,
+            "metric": metric,
+            "window_days": days,
+            "horizon": horizon,
+            "fitted": False,
+            "data_points": len(numeric),
+            "slope_per_day": None,
+            "direction": None,
+            "last_value": None,
+            "predicted_value": None,
+            "predicted_change_ratio": None,
+            "reason": (
+                f"需要至少 3 个历史数据点做线性回归，当前只有 {len(numeric)} 个。"
+            ),
+        }
+
+    from sklearn.linear_model import LinearRegression
+    from datetime import datetime
+
+    # X = days since first observation, y = value. Skip rows whose
+    # collected_at is unparsable (defensive — stale test data may contain
+    # invalid dates).
+    parsed: list[tuple[float, float]] = []
+    t0: datetime | None = None
+    for value, ts in numeric:
+        try:
+            parsed_dt = datetime.fromisoformat(ts)
+        except (ValueError, TypeError):
+            continue
+        if t0 is None:
+            t0 = parsed_dt
+        parsed.append(((parsed_dt - t0).days, float(value)))
+    if len(parsed) < 3:
+        return {
+            "product_id": product_id,
+            "metric": metric,
+            "window_days": days,
+            "horizon": horizon,
+            "fitted": False,
+            "data_points": len(numeric),
+            "slope_per_day": None,
+            "direction": None,
+            "last_value": None,
+            "predicted_value": None,
+            "predicted_change_ratio": None,
+            "reason": (
+                f"需要至少 3 个可解析的历史数据点做线性回归，"
+                f"当前 {len(numeric)} 个中有 {len(parsed)} 个可用。"
+            ),
+        }
+
+    xs = [p[0] for p in parsed]
+    ys = [p[1] for p in parsed]
+    X = [[x] for x in xs]
+    model = LinearRegression().fit(X, ys)
+    slope = float(model.coef_[0])
+    last_x = xs[-1]
+    predicted = float(model.predict([[last_x + horizon]])[0])
+    last_value = float(ys[-1])
+
+    change_ratio = (predicted - last_value) / last_value if last_value else 0.0
+    if slope > 0.001:
+        direction = "up"
+    elif slope < -0.001:
+        direction = "down"
+    else:
+        direction = "flat"
+
+    return {
+        "product_id": product_id,
+        "metric": metric,
+        "window_days": days,
+        "horizon": horizon,
+        "fitted": True,
+        "data_points": len(numeric),
+        "slope_per_day": round(slope, 4),
+        "direction": direction,
+        "last_value": round(last_value, 4),
+        "predicted_value": round(predicted, 4),
+        "predicted_change_ratio": round(change_ratio, 4),
+        "reason": (
+            f"线性回归：日均{'上升' if direction == 'up' else '下降' if direction == 'down' else '持平'} "
+            f"{abs(slope):.2f}。预测 {horizon} 天后为 {predicted:.2f} "
+            f"（较当前 {last_value:.2f} 变化 {change_ratio:.2%}）。"
+        ),
+    }
+
+
 def get_statistics(
     product_id: str, metric: str, days: int
 ) -> dict[str, Any]:
@@ -403,6 +531,41 @@ TOOL_SPECS: list[dict[str, Any]] = [
                             "Expected outlier ratio in history "
                             "(default 0.05)"
                         ),
+                    },
+                },
+                "required": ["product_id", "metric", "days"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "predict_trend",
+            "description": (
+                "Predict a metric's value `horizon` days ahead via linear "
+                "regression on its history. Use for EARLY WARNING: a "
+                "gradual decline that hasn't crossed the threshold yet is "
+                "caught by the trend, not by compare_metrics. Needs 3+ "
+                "data points."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "product_id": {
+                        "type": "string",
+                        "description": "Product identifier",
+                    },
+                    "metric": {
+                        "type": "string",
+                        "description": "Metric name",
+                    },
+                    "days": {
+                        "type": "integer",
+                        "description": "Lookback window in days",
+                    },
+                    "horizon": {
+                        "type": "integer",
+                        "description": "Days ahead to predict (default 7)",
                     },
                 },
                 "required": ["product_id", "metric", "days"],

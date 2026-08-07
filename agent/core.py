@@ -64,6 +64,7 @@ _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "compare_metrics": baseline_tools.compare_metrics,
     "get_statistics": baseline_tools.get_statistics,
     "detect_outliers": baseline_tools.detect_outliers,
+    "predict_trend": baseline_tools.predict_trend,
     "create_alert": alert_tools.create_alert,
     "check_duplicate_alert": alert_tools.check_duplicate_alert,
     "send_console_alert": notifier_tools.send_console_alert,
