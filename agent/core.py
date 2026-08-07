@@ -30,6 +30,7 @@ class AgentError(Exception):
 # callables double as the OpenAI function descriptions (see _build_tools).
 _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "collect_latest_release": collector_tools.collect_latest_release,
+    "collect_product_price": collector_tools.collect_product_price,
     "collect_appstore_rating": collector_tools.collect_appstore_rating,
     "get_baseline": baseline_tools.get_baseline,
     "compare_metrics": baseline_tools.compare_metrics,

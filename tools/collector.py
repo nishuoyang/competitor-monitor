@@ -10,6 +10,15 @@ from storage.database import Database
 from tools import helpers
 
 
+def _store_observation(obs: dict[str, Any], store: bool) -> dict[str, Any]:
+    """Persist an observation into raw_data when store=True."""
+    if store:
+        helpers.get_db().insert_raw(
+            obs["product_id"], obs["metric"], obs["value"], obs["collected_at"]
+        )
+    return obs
+
+
 def collect_latest_release(
     owner: str, repo: str, store: bool = True
 ) -> dict[str, Any]:
@@ -28,40 +37,62 @@ def collect_latest_release(
         {"product_id", "metric", "value", "collected_at", "extras"},
         extras containing release_time, release_notes and html_url.
     """
-    db = helpers.get_db()
-    collector = create_collector("github")
-    obs = collector.collect(owner=owner, repo=repo)
-    if store:
-        db.insert_raw(
-            obs["product_id"], obs["metric"], obs["value"], obs["collected_at"]
-        )
-    return obs
+    obs = create_collector("github").collect(owner=owner, repo=repo)
+    return _store_observation(obs, store)
 
 
-def collect_appstore_rating(app_id: str, store: bool = True) -> dict[str, Any]:
-    """Collect the average user rating of an App Store app. (Phase 2)
+def collect_product_price(
+    sku: str, source: str = "demo", base_url: str | None = None, store: bool = True
+) -> dict[str, Any]:
+    """Collect the current price of a product from an e-commerce source.
+
+    Two sources available:
+    - "demo" (default): deterministic simulated price, useful for tests and
+      demoing the anomaly pipeline.
+    - "http": real price from a generic HTTP price endpoint. Requires
+      base_url, e.g. "https://catalog.example.com/api" — the endpoint must
+      return {"price": <float>, "currency": "..."} at /products/{sku}/price.
 
     Args:
-        app_id: numeric Apple App Store app ID (e.g. "284882215").
+        sku: product stock-keeping unit (e.g. "P1001").
+        source: "demo" or "http".
+        base_url: base URL of the price endpoint (required for "http").
         store: whether to persist the observation into raw_data.
 
     Returns:
-        Observation dict, or raises if the collector is not implemented.
+        Observation dict with metric "price" (float).
     """
-    db = helpers.get_db()
-    collector = create_collector("appstore")
-    obs = collector.collect(app_id=app_id)
-    if store:
-        db.insert_raw(
-            obs["product_id"], obs["metric"], obs["value"], obs["collected_at"]
-        )
-    return obs
+    if source == "http" and not base_url:
+        raise CollectorError("source='http' requires base_url")
+    if source == "demo":
+        obs = create_collector("ecommerce_demo").collect(sku=sku)
+    elif source == "http":
+        obs = create_collector("ecommerce_http").collect(base_url=base_url or "", sku=sku)
+    else:
+        raise CollectorError(f"Unknown price source: {source!r}")
+    return _store_observation(obs, store)
+
+
+def collect_appstore_rating(app_id: str, store: bool = True) -> dict[str, Any]:
+    """Collect the average user rating of an App Store app.
+
+    Fetches via the iTunes Search API (no auth key needed) and stores the
+    observation in raw_data.
+
+    Args:
+        app_id: numeric Apple App Store app ID (e.g. "284882215" for Facebook).
+        store: whether to persist the observation into raw_data.
+
+    Returns:
+        Observation dict with metric "rating" (float); extras contain
+        rating_count and app_name.
+    """
+    obs = create_collector("appstore").collect(app_id=app_id)
+    return _store_observation(obs, store)
 
 
 # --- registrations -------------------------------------------------------
 
-# (tool name, description, parameters). `config` imported for side-effect-free
-# future threshold wiring; kept for phase-2 schedule-aware collectors.
 TOOL_SPECS: list[dict[str, Any]] = [
     {
         "type": "function",
@@ -83,6 +114,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "Repository name, e.g. react",
                     },
+                    "store": {
+                        "type": "boolean",
+                        "description": "Persist observation into raw_data (default true)",
+                    },
                 },
                 "required": ["owner", "repo"],
             },
@@ -91,17 +126,57 @@ TOOL_SPECS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "collect_product_price",
+            "description": (
+                "Collect the current price of a product. Sources: 'demo' "
+                "(deterministic simulated price, for tests) or 'http' (real "
+                "price endpoint, requires base_url). Use for e-commerce "
+                "competitor price monitoring."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "sku": {
+                        "type": "string",
+                        "description": "Product stock-keeping unit, e.g. P1001",
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": ["demo", "http"],
+                        "description": "Price source: demo (simulated) or http (real endpoint)",
+                    },
+                    "base_url": {
+                        "type": "string",
+                        "description": "Base URL of the price endpoint (required when source=http)",
+                    },
+                    "store": {
+                        "type": "boolean",
+                        "description": "Persist observation into raw_data (default true)",
+                    },
+                },
+                "required": ["sku"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "collect_appstore_rating",
             "description": (
-                "Collect the current average App Store rating of an app. "
-                "NOT IMPLEMENTED yet — raises an error; reserved for phase 2."
+                "Collect the current average App Store rating of an app "
+                "(0-5 stars) via the iTunes Search API. Use for mobile "
+                "competitor rating monitoring."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "app_id": {
                         "type": "string",
-                        "description": "Apple App Store numeric app ID",
+                        "description": "Apple App Store numeric app ID, e.g. 284882215",
+                    },
+                    "store": {
+                        "type": "boolean",
+                        "description": "Persist observation into raw_data (default true)",
                     },
                 },
                 "required": ["app_id"],

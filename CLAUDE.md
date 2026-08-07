@@ -1,0 +1,63 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## 项目定位
+
+竞品监控 Agent：LLM（OpenAI 兼容 API）只做决策和编排，所有精确计算与数据操作由确定性代码完成。禁止让 LLM 做数学运算或直接读写数据库。
+
+## 常用命令
+
+```bash
+pip install -r requirements.txt      # 安装依赖
+cp .env.example .env                 # 首次配置（填入 OPENAI_API_KEY）
+python main.py --repo "facebook/react" --check   # 手动巡检一个仓库（主入口）
+python main.py --task "..."          # 自由任务
+python main.py --schedule "repo"     # 阶段2：APScheduler 定时巡检
+```
+
+无测试框架。验证方式：`python main.py --repo ... --check` 跑通闭环，或 `python -c` 冒烟测工具函数。
+
+## 架构（多文件才能看清的部分）
+
+### 数据流
+
+```
+collect_latest_release (GitHub API, tenacity 重试×3)
+  → raw_data 表（每次采集落库，统一格式 {"product_id","metric","value","collected_at"}）
+  → get_baseline(product_id, metric, days) 算均值基线（缓存进 baselines 表）
+  → compare_metrics(current, baseline, threshold) 纯代码比较，返回 is_anomaly
+  → 异常时 create_alert（同 product+type 24h 自动去重）→ send_console_alert（阶段2换 Webhook）
+```
+
+### 工具注册机制（新增工具必须同时改两处）
+
+- `agent/core.py` 里 `_build_tools()` 合并各 tools 模块导出的 `TOOL_SPECS`（OpenAI 格式函数定义）成 OpenAI `tools` 参数
+- `_TOOL_FUNCTIONS` 分发表把工具名映射到实际函数（**kwargs 调用）
+- 工具函数的 docstring 应写清用途，作为 Function Calling 的 description
+
+### 新增数据源（策略模式，两处注册）
+
+1. `collectors/` 下继承 `Collector`（`base.py`），实现 `collect()`，设 `source` 名；在 `base.py` 的 `_collector_classes()` 工厂注册
+2. `tools/collector.py` 加对应工具函数 + 注册进该模块 `TOOL_SPECS`
+3. `agent/core.py` 的 `_TOOL_FUNCTIONS` 分发表加映射（**漏了这步 = Agent 报 Unknown tool**）
+- 返回统一格式 `{"product_id", "metric", "value", "collected_at"}`；`product_id` 用 `"<source>:<id>"`（如 `github:facebook/react`、`ecommerce:P1001`、`appstore:284882215`）
+- 已注册源：`github`（GitHub Release API）、`ecommerce_demo`（确定性模拟价格，按 sku+日期种子）、`ecommerce_http`（通用价格端点 GET /products/{sku}/price → {"price": float}）、`appstore`（iTunes Search API lookup）
+
+### 状态与并发
+
+- SQLite 单连接 + `threading.Lock`（`storage/database.py`），进程内通过 `tools/helpers.get_db()` 共享单例
+- 网络请求统一 tenacity 指数退避（3 次上限）
+- Agent ReAct 循环在 `agent/core.py`：`MAX_STEPS=8` 硬上限，工具异常返回 JSON 给 LLM 而非抛死循环
+
+### 关键约束
+
+- `compare_metrics` 是唯一数值比较入口，版本号等字符串指标由 LLM 目测判断（`get_baseline` 对非数值返回 baseline=None）
+- 告警去重：`create_alert` 内部查 `alerts` 表同 product+type 在 `DEDUP_WINDOW_HOURS`（默认24h）内是否已有
+- 阶段2预留：`scheduler/job.py`（已实现，`--schedule` 启动每日巡检）、Webhook、Jinja2 报告、Isolation Forest 均未实现
+
+## 环境注意事项
+
+- **Windows + Steam++ 加速器会劫持 443 并注入自签证书**，导致 requests 报 `CERTIFICATE_VERIFY_FAILED`（curl 正常是假象）。遇到先查进程（`Steam++.Accelerator`）再退出，**禁止用 `verify=False` 绕过**（会泄露 GITHUB_TOKEN 给中间人）
+- 文件均为 UTF-8 中文注释/文案；Windows 控制台 GBK 下 print 中文可能乱码，属显示问题非 bug
+- `data/monitor.db`、`.env` 不入库（.gitignore 已配）

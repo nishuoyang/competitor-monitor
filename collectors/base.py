@@ -80,10 +80,20 @@ class Collector(ABC):
 # ---------------------------------------------------------------------------
 
 def _collector_classes() -> list[type[Collector]]:
-    # Imported lazily to avoid circular imports at module load time.
+    """All registered collector classes, by source name."""
+    from collectors.appstore_collector import AppStoreCollector
+    from collectors.ecommerce_collector import (
+        ECommerceDemoCollector,
+        ECommerceHttpCollector,
+    )
     from collectors.github_collector import GitHubReleaseCollector
 
-    return [GitHubReleaseCollector]
+    return [
+        GitHubReleaseCollector,
+        ECommerceHttpCollector,
+        ECommerceDemoCollector,
+        AppStoreCollector,
+    ]
 
 
 def create_collector(source: str) -> Collector:

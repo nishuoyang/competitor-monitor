@@ -84,7 +84,7 @@ send_console_alert(message)                  ← 阶段 2 替换为飞书/钉钉
 | 能力 | 预留位置 |
 | --- | --- |
 | APScheduler 定时巡检 | `scheduler/job.py`（已实现，`python main.py --schedule`） |
-| 电商价格 / App Store 采集器 | `collectors/` 继承 `Collector` |
+| 电商价格 / App Store 采集器 | `collectors/ecommerce_collector.py`（已实现，`demo`/`http` 两源）、`collectors/appstore_collector.py`（已实现，iTunes API） |
 | 飞书 / 钉钉 Webhook | `tools/notifier.py` 加 `send_webhook_alert` |
 | Human-in-the-Loop | `tools/` 新增 `request_approval` 工具 |
 | Jinja2 报告模板 | `templates/` + 新工具 `generate_report` |

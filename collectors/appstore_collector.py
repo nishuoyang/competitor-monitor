@@ -1,25 +1,75 @@
-"""App Store collector — reserved for phase 2 (not yet implemented).
+"""App Store collector — fetches the current rating of an iOS app.
 
-Planned metric: ``rating`` (average user rating) of an iOS app, fetched
-from the iTunes Search API.
+Data source: iTunes Search API, endpoint ``GET https://itunes.apple.com/lookup?id={app_id}``
+(no auth key required).
 
-To activate, implement :meth:`AppStoreCollector.collect` and register the
-class in ``collectors.base._collector_classes``.
+Metrics produced:
+    - ``rating``:   average user rating (0.0 - 5.0, float)
+    - ``rating_count``: total number of ratings (int)
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+import requests
+from tenacity import (
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
+
 from collectors.base import Collector, CollectorError
+
+_LOOKUP = "https://itunes.apple.com/lookup?id={app_id}"
 
 
 class AppStoreCollector(Collector):
-    """Placeholder collector for App Store ratings."""
+    """Collects the current App Store rating of an app via iTunes Search API."""
 
     source = "appstore"
 
-    def collect(self, **kwargs: Any) -> dict[str, Any]:
-        raise CollectorError(
-            "AppStoreCollector is not implemented yet (planned for phase 2)"
-        )
+    def collect(self, app_id: str) -> dict[str, Any]:
+        """Fetch the current average rating of an iOS app.
+
+        Args:
+            app_id: numeric Apple App Store app ID (e.g. "284882215" for Facebook).
+
+        Returns:
+            Observation dict with metric "rating" (float). The rating count
+            is attached as an extra for context.
+        """
+        product_id = f"appstore:{app_id}"
+        url = _LOOKUP.format(app_id=app_id)
+        try:
+            data = self._get_json(url)
+        except requests.RequestException as e:
+            raise CollectorError(f"iTunes API request failed for {product_id}: {e}") from e
+
+        results = data.get("results") or []
+        if not results:
+            raise CollectorError(f"iTunes lookup for {product_id} returned no results")
+
+        rating = results[0].get("averageUserRating")
+        if rating is None:
+            raise CollectorError(f"iTunes result for {product_id} has no averageUserRating")
+
+        obs = self._observation(product_id, "rating", float(rating))
+        obs["extras"] = {
+            "rating_count": results[0].get("userRatingCount"),
+            "app_name": results[0].get("trackName"),
+        }
+        return obs
+
+    @retry(
+        reraise=True,
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        retry=retry_if_exception_type((requests.RequestException,)),
+    )
+    def _get_json(self, url: str) -> dict[str, Any]:
+        """GET with tenacity exponential backoff (3 attempts max)."""
+        resp = requests.get(url, headers={"User-Agent": "competitor-monitor"}, timeout=15)
+        resp.raise_for_status()
+        return resp.json()
