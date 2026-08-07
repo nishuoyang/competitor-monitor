@@ -58,7 +58,8 @@ collect_latest_release (GitHub API, tenacity 重试×3)
 - **pending_alert 带真实 alert_id**：`_last_created_alert` 合并 create_alert 工具响应（DB 返回的 id/suppressed/escalated），不只 LLM 参数
 - 统计异常检测：`tools/baseline.py` `detect_outliers`（Isolation Forest，需 10+ 历史数据点否则返回 fitted=False；`current` 参数可判当前值是否离群）
 - 自动化评估：每次 `Agent.run()`/`resume()` 完成后自动写 `eval_runs` 表（task/success/error/tool_calls/latency_ms）；`eval_summary` 工具查成功率。失败路径（异常抛出）也记录 success=False
-- 结构化报告：`tools/report.py` 渲染 `templates/report.md.j2`，落盘 `data/reports/`。agent 巡检结束会自动调用 generate_report（prompt 规则 5）
+- 结构化报告：`tools/report.py` 渲染 `templates/report.md.j2`（或 `report.html.j2`，`format=html` 出带样式可分享的页面），落盘 `data/reports/`。agent 巡检结束会自动调用 generate_report（prompt 规则 5）
+- 富文本推送：`send_webhook_alert(format="rich")` —— 飞书发 `post` 卡片（每行一段落），钉钉发 markdown。默认 text
 
 ### 关键约束
 

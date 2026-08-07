@@ -37,3 +37,27 @@ def test_generate_report_empty(tmp_db):
 def test_report_file_pattern(tmp_db):
     r = generate_report(summary="x")
     assert re.search(r"report-\d{8}-\d{6}\.md$", r["report_path"])
+
+
+def test_generate_report_html(tmp_db):
+    r = generate_report(
+        summary="异常",
+        checks=[{"product_id": "p", "metric": "m", "status": "ANOMALY"}],
+        alerts=[{"product_id": "p", "severity": "warning", "detail": "d"}],
+        findings=[{"title": "t", "body": "b"}],
+        scope="p",
+        format="html",
+    )
+    assert r["format"] == "html"
+    assert r["report_path"].endswith(".html")
+    text = open(r["report_path"], encoding="utf-8").read()
+    assert "<!DOCTYPE html>" in text
+    assert "status-anomaly" in text          # styled status
+    assert "badge warning" in text           # severity badge
+
+
+def test_generate_report_invalid_format(tmp_db):
+    import pytest
+
+    with pytest.raises(ValueError, match="Unknown report format"):
+        generate_report("x", format="pdf")

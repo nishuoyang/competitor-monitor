@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>竞品巡检报告 - {{ generated_at }}</title>
+<style>
+  :root { --accent: #2563eb; --danger: #dc2626; --ok: #16a34a; --muted: #6b7280; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+         background: #f8fafc; color: #1e293b; line-height: 1.6; padding: 2rem 1rem; }
+  .wrap { max-width: 860px; margin: 0 auto; }
+  header { background: linear-gradient(135deg, var(--accent), #4f46e5);
+           color: #fff; border-radius: 12px; padding: 1.5rem 2rem; margin-bottom: 1.5rem; }
+  header h1 { font-size: 1.4rem; margin-bottom: .4rem; }
+  header .meta { opacity: .85; font-size: .85rem; }
+  section { background: #fff; border-radius: 12px; padding: 1.5rem 2rem; margin-bottom: 1.25rem;
+            box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  section h2 { font-size: 1.05rem; color: var(--accent); margin-bottom: 1rem;
+               border-left: 4px solid var(--accent); padding-left: .6rem; }
+  table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+  th, td { text-align: left; padding: .55rem .75rem; border-bottom: 1px solid #e2e8f0; }
+  th { background: #f1f5f9; font-weight: 600; }
+  .status-ok { color: var(--ok); font-weight: 600; }
+  .status-anomaly { color: var(--danger); font-weight: 700; }
+  .severity-critical { color: var(--danger); font-weight: 700; }
+  .severity-warning { color: #d97706; font-weight: 600; }
+  .severity-info { color: var(--muted); }
+  .badge { display: inline-block; padding: .15rem .6rem; border-radius: 999px;
+           font-size: .75rem; font-weight: 600; color: #fff; }
+  .badge.critical { background: var(--danger); }
+  .badge.warning { background: #d97706; }
+  .badge.info { background: var(--muted); }
+  ul.alert-list { list-style: none; }
+  ul.alert-list li { padding: .5rem 0; border-bottom: 1px dashed #e2e8f0; }
+  .finding { margin-bottom: 1rem; }
+  .finding h3 { font-size: .95rem; margin-bottom: .3rem; }
+  .finding p { color: #475569; font-size: .9rem; }
+  footer { text-align: center; color: var(--muted); font-size: .8rem; margin-top: 1.5rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>📊 竞品巡检报告</h1>
+    <div class="meta">生成时间：{{ generated_at }}　·　巡检范围：{{ scope | default("例行巡检") }}　·　来源：competitor-monitor</div>
+  </header>
+
+  <section>
+    <h2>执行摘要</h2>
+    <p>{{ summary }}</p>
+  </section>
+
+  <section>
+    <h2>检查明细</h2>
+    {% if checks %}
+    <table>
+      <thead><tr><th>目标</th><th>指标</th><th>当前值</th><th>基线值</th><th>偏离</th><th>状态</th></tr></thead>
+      <tbody>
+      {% for c in checks %}
+        <tr>
+          <td>{{ c.product_id }}</td><td>{{ c.metric }}</td>
+          <td>{{ c.current | default('-') }}</td><td>{{ c.baseline | default('-') }}</td>
+          <td>{{ c.deviation | default('-') }}</td>
+          <td class="{{ 'status-anomaly' if c.status | default('') | lower == 'anomaly' else 'status-ok' }}">{{ c.status | default('-') }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p>（本次巡检未产生检查项）</p>
+    {% endif %}
+  </section>
+
+  {% if alerts %}
+  <section>
+    <h2>告警记录</h2>
+    <ul class="alert-list">
+      {% for a in alerts %}
+      <li>
+        <span class="badge {{ a.severity | lower }}">{{ a.severity | upper }}</span>
+        <strong>{{ a.product_id }}</strong> — {{ a.detail }}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if findings %}
+  <section>
+    <h2>详细发现</h2>
+    {% for f in findings %}
+    <div class="finding">
+      <h3>{{ f.title }}</h3>
+      <p>{{ f.body }}</p>
+    </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  <footer>由 competitor-monitor 自动生成 · {{ generated_at }}</footer>
+</div>
+</body>
+</html>

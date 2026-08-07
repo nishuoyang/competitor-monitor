@@ -45,13 +45,18 @@ def send_console_alert(message: str) -> dict[str, Any]:
     return {"sent": True, "channel": "console", "message_length": len(message)}
 
 
-def send_webhook_alert(message: str, channel: str | None = None) -> dict[str, Any]:
+def send_webhook_alert(
+    message: str, channel: str | None = None, format: str = "text"
+) -> dict[str, Any]:
     """Deliver an alert message to Feishu and/or DingTalk custom bots.
 
     Args:
         message: the message text to deliver.
         channel: "feishu", "dingtalk", or None to send to every configured
             channel. An unknown channel raises ValueError.
+        format: "text" (default) or "rich". Rich uses structured content:
+            Feishu `post` (sections) and DingTalk markdown. The plain text
+            is still included as the summary line.
 
     Returns:
         {
@@ -65,9 +70,9 @@ def send_webhook_alert(message: str, channel: str | None = None) -> dict[str, An
 
     results: list[dict[str, Any]] = []
     if channel in (None, "feishu"):
-        results.append(_send_feishu(message))
+        results.append(_send_feishu(message, format=format))
     if channel in (None, "dingtalk"):
-        results.append(_send_dingtalk(message))
+        results.append(_send_dingtalk(message, format=format))
 
     return {
         "channel": channel or "all",
@@ -75,13 +80,22 @@ def send_webhook_alert(message: str, channel: str | None = None) -> dict[str, An
     }
 
 
-def _send_feishu(message: str) -> dict[str, Any]:
-    """Send to a Feishu custom bot; skipped when no URL is configured."""
+def _send_feishu(message: str, format: str = "text") -> dict[str, Any]:
+    """Send to a Feishu custom bot; skipped when no URL is configured.
+
+    format="rich" uses the `post` message type with one section; the text
+    is split into lines so each becomes a paragraph in the rich card.
+    """
     url = config.FLYBOOK_WEBHOOK_URL
     if not url:
         return {"channel": "feishu", "sent": False, "skipped": "no webhook URL configured"}
 
-    payload = {"msg_type": "text", "content": {"text": message}}
+    if format == "rich":
+        paragraphs = [[{"tag": "text", "text": line}]
+                      for line in message.splitlines() if line.strip()]
+        payload = {"msg_type": "post", "content": {"post": {"zh-CN": {"title": "竞品监控告警", "content": paragraphs}}}}
+    else:
+        payload = {"msg_type": "text", "content": {"text": message}}
     if config.FLYBOOK_WEBHOOK_SECRET:
         timestamp = str(int(time.time()))
         # sign is base64 (may contain + / =) — URL-encode or Feishu's
@@ -112,16 +126,26 @@ def _feishu_sign(timestamp: str) -> str:
     return base64.b64encode(digest).decode()
 
 
-def _send_dingtalk(message: str) -> dict[str, Any]:
-    """Send to a DingTalk custom bot; skipped when no URL is configured."""
+def _send_dingtalk(message: str, format: str = "text") -> dict[str, Any]:
+    """Send to a DingTalk custom bot; skipped when no URL is configured.
+
+    format="rich" uses the markdown message type (head + body); DingTalk
+    renders it with light markdown support.
+    """
     url = config.DINGTALK_WEBHOOK_URL
     if not url:
         return {"channel": "dingtalk", "sent": False, "skipped": "no webhook URL configured"}
 
+    if format == "rich":
+        payload = {
+            "msgtype": "markdown",
+            "markdown": {"title": "竞品监控告警", "text": message},
+        }
+    else:
+        payload = {"msgtype": "text", "text": {"content": message}}
     if config.DINGTALK_WEBHOOK_SECRET:
         timestamp = str(round(time.time() * 1000))  # DingTalk requires millisecond precision
         url = f"{url}&timestamp={timestamp}&sign={quote(_dingtalk_sign(timestamp), safe='')}"
-    payload = {"msgtype": "text", "text": {"content": message}}
     try:
         data = _post(url, payload)
         ok = data.get("errcode") == 0
@@ -203,6 +227,14 @@ TOOL_SPECS: list[dict[str, Any]] = [
                         "description": (
                             "Target channel: feishu, dingtalk, or omit to "
                             "send to all configured channels"
+                        ),
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["text", "rich"],
+                        "description": (
+                            "text (default) plain message; rich = structured "
+                            "card (Feishu post / DingTalk markdown)"
                         ),
                     },
                 },

@@ -93,3 +93,50 @@ def test_console_alert(monkeypatch):
     r = notifier.send_console_alert("hello world")
     assert r["sent"] is True
     assert any("hello world" in line for line in captured)
+
+
+def test_feishu_rich_uses_post_type(monkeypatch):
+    import config as cfg
+
+    monkeypatch.setattr(cfg, "FLYBOOK_WEBHOOK_URL", "https://example.com/hook")
+    monkeypatch.setattr(cfg, "FLYBOOK_WEBHOOK_SECRET", "")
+    notifier.config.FLYBOOK_WEBHOOK_URL = "https://example.com/hook"
+    notifier.config.FLYBOOK_WEBHOOK_SECRET = ""
+
+    captured = {}
+
+    def fake_post(url, json=None, timeout=None):
+        captured["payload"] = json
+        return {"code": 0}
+
+    monkeypatch.setattr(notifier, "_post", fake_post)
+    notifier._send_feishu("第一行\n第二行", format="rich")
+    payload = captured["payload"]
+    assert payload["msg_type"] == "post"
+    content = payload["content"]["post"]["zh-CN"]
+    assert content["title"] == "竞品监控告警"
+    # each line becomes a paragraph
+    assert content["content"][0][0]["text"] == "第一行"
+    assert content["content"][1][0]["text"] == "第二行"
+
+
+def test_dingtalk_rich_uses_markdown(monkeypatch):
+    import config as cfg
+
+    monkeypatch.setattr(cfg, "DINGTALK_WEBHOOK_URL", "https://oapi.dingtalk.com/robot/send?access_token=x")
+    monkeypatch.setattr(cfg, "DINGTALK_WEBHOOK_SECRET", "")
+    notifier.config.DINGTALK_WEBHOOK_URL = "https://oapi.dingtalk.com/robot/send?access_token=x"
+    notifier.config.DINGTALK_WEBHOOK_SECRET = ""
+
+    captured = {}
+
+    def fake_post(url, json=None, timeout=None):
+        captured["payload"] = json
+        return {"errcode": 0}
+
+    monkeypatch.setattr(notifier, "_post", fake_post)
+    notifier._send_dingtalk("**标题**\n内容", format="rich")
+    payload = captured["payload"]
+    assert payload["msgtype"] == "markdown"
+    assert payload["markdown"]["title"] == "竞品监控告警"
+    assert payload["markdown"]["text"] == "**标题**\n内容"

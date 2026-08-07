@@ -26,6 +26,7 @@ def generate_report(
     alerts: list[dict[str, Any]] | None = None,
     findings: list[dict[str, Any]] | None = None,
     scope: str | None = None,
+    format: str = "md",
 ) -> dict[str, Any]:
     """Render a structured monitoring report from the Jinja2 template.
 
@@ -36,20 +37,26 @@ def generate_report(
         alerts: list of alert dicts (product_id, severity, detail).
         findings: list of detailed findings, each {title, body}.
         scope: what was monitored (e.g. "facebook/react, P1001").
+        format: "md" (markdown, default) or "html" (styled, shareable).
 
     Returns:
-        {"report_path": str, "chars": int, "template": str}
+        {"report_path": str, "chars": int, "template": str, "format": str}
     """
+    if format not in ("md", "html"):
+        raise ValueError(f"Unknown report format: {format!r} (use 'md' or 'html')")
+
     env = Environment(
         loader=FileSystemLoader(str(_TEMPLATE_DIR)),
         autoescape=select_autoescape(["html"]),
         trim_blocks=True,
         lstrip_blocks=True,
     )
-    template = env.get_template("report.md.j2")
+    template_name = "report.md.j2" if format == "md" else "report.html.j2"
+    template = env.get_template(template_name)
 
     _REPORT_DIR.mkdir(parents=True, exist_ok=True)
-    filename = datetime.now().strftime("report-%Y%m%d-%H%M%S.md")
+    ext = "md" if format == "md" else "html"
+    filename = datetime.now().strftime(f"report-%Y%m%d-%H%M%S.{ext}")
     report_path = _REPORT_DIR / filename
 
     rendered = template.render(
@@ -64,7 +71,8 @@ def generate_report(
     return {
         "report_path": str(report_path),
         "chars": len(rendered),
-        "template": "report.md.j2",
+        "template": template_name,
+        "format": format,
     }
 
 
@@ -109,6 +117,11 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     "scope": {
                         "type": "string",
                         "description": "What was monitored, e.g. facebook/react",
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["md", "html"],
+                        "description": "Report format: md (default) or html (styled, for sharing)",
                     },
                 },
                 "required": ["summary"],
