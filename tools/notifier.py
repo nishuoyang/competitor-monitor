@@ -161,9 +161,9 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "function": {
             "name": "send_console_alert",
             "description": (
-                "Deliver a notification to the console. Always available; "
-                "use as the default channel. Compose a concise, structured "
-                "message summarizing the anomaly."
+                "FALLBACK notification channel — print the alert to the "
+                "console. Use ONLY when send_webhook_alert fails or is "
+                "unavailable. Prefer send_webhook_alert for real-time push."
             ),
             "parameters": {
                 "type": "object",
@@ -182,10 +182,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "function": {
             "name": "send_webhook_alert",
             "description": (
-                "Deliver a notification to Feishu and/or DingTalk custom "
-                "bots (configured via .env; channels without a webhook URL "
-                "are skipped). Use for real-time push when webhooks are "
-                "configured, otherwise prefer send_console_alert."
+                "DEFAULT notification channel — deliver an alert message to "
+                "Feishu and/or DingTalk custom bots (configured via .env; "
+                "channels without a webhook URL are skipped). ALWAYS use "
+                "this for alert notifications."
             ),
             "parameters": {
                 "type": "object",
