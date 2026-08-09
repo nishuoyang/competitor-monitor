@@ -1,12 +1,12 @@
-"""GitHub Release collector — fetches the latest release of a repository.
+"""GitHub Release 采集器 —— 拉取仓库的最新 release。
 
-Data source: GitHub REST API v3, endpoint ``GET /repos/{owner}/{repo}/releases/latest``
+数据源：GitHub REST API v3，端点 ``GET /repos/{owner}/{repo}/releases/latest``
 https://docs.github.com/en/rest/releases/releases#get-the-latest-release
 
-Metrics produced:
-    - ``latest_version``: tag_name of the newest release
-    - ``release_time``:   published_at of the newest release
-    - ``release_notes``:  body of the newest release
+产出指标：
+    - ``latest_version``: 最新 release 的 tag_name
+    - ``release_time``:   最新 release 的 published_at
+    - ``release_notes``:  最新 release 的 body
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import config
 from collectors.base import Collector, CollectorError
 
 _API = "https://api.github.com/repos/{owner}/{repo}/releases/latest"
+_TAGS_API = "https://api.github.com/repos/{owner}/{repo}/tags?per_page=1"
 
 
 class GitHubReleaseCollector(Collector):
@@ -34,6 +35,12 @@ class GitHubReleaseCollector(Collector):
 
     def collect(self, owner: str, repo: str) -> dict[str, Any]:
         """Fetch the latest release of ``owner/repo``.
+
+        Falls back gracefully when the repo has no GitHub Releases (common
+        for large projects that only tag versions, e.g. django/django):
+        1. GET /releases/latest        — the normal path
+        2. GET /releases?per_page=1    — latest release if not marked latest
+        3. GET /tags?per_page=1        — latest tag as the version
 
         Args:
             owner: GitHub user or organization name.
@@ -47,6 +54,11 @@ class GitHubReleaseCollector(Collector):
         url = _API.format(owner=owner, repo=repo)
         try:
             data = self._get_json(url)
+        except requests.HTTPError as e:
+            if e.response.status_code != 404:
+                raise CollectorError(f"GitHub API request failed for {product_id}: {e}") from e
+            # No "latest" release — try the releases list, then tags.
+            data = self._fallback(owner, repo, product_id)
         except requests.RequestException as e:
             raise CollectorError(f"GitHub API request failed for {product_id}: {e}") from e
 
@@ -64,6 +76,36 @@ class GitHubReleaseCollector(Collector):
             "html_url": data.get("html_url"),
         }
         return obs
+
+    def _fallback(self, owner: str, repo: str, product_id: str) -> dict[str, Any]:
+        """Latest release from the list endpoint, else the newest tag.
+
+        A repo may publish releases without marking one "latest", or may
+        have no releases at all (tags only). Both cases are covered here.
+        """
+        list_url = f"https://api.github.com/repos/{owner}/{repo}/releases?per_page=1"
+        try:
+            releases = self._get_json(list_url)
+        except requests.RequestException as e:
+            raise CollectorError(f"GitHub API request failed for {product_id}: {e}") from e
+        if isinstance(releases, list) and releases:
+            return releases[0]
+
+        tags_url = _TAGS_API.format(owner=owner, repo=repo)
+        try:
+            tags = self._get_json(tags_url)
+        except requests.RequestException as e:
+            raise CollectorError(f"GitHub API request failed for {product_id}: {e}") from e
+        if isinstance(tags, list) and tags:
+            return {
+                "tag_name": tags[0]["name"],
+                "published_at": None,
+                "body": None,
+                "html_url": tags[0].get("zipball_url"),
+            }
+        raise CollectorError(
+            f"GitHub repo {product_id} has no releases or tags"
+        )
 
     @retry(
         reraise=True,

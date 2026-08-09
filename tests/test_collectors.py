@@ -1,5 +1,5 @@
-"""Collector tests. Real-network cases are marked @pytest.mark.network and
-skipped by default (run with `pytest -m network`)."""
+"""采集器测试。真实网络用例标记为 @pytest.mark.network，
+默认跳过（用 `pytest -m network` 运行）。"""
 
 from __future__ import annotations
 
@@ -81,6 +81,18 @@ def test_github_live():
     obs = GitHubReleaseCollector().collect(owner="facebook", repo="react")
     assert obs["product_id"] == "github:facebook/react"
     assert obs["value"].startswith("v")
+    assert "release_notes" in obs["extras"]
+
+
+@pytest.mark.network
+def test_github_tags_fallback_live():
+    """Repos without GitHub Releases (tags only, e.g. django/django) must
+    fall back to the newest tag instead of failing on /releases/latest 404."""
+    from collectors.github_collector import GitHubReleaseCollector
+
+    obs = GitHubReleaseCollector().collect(owner="django", repo="django")
+    assert obs["product_id"] == "github:django/django"
+    assert obs["value"]  # latest tag, e.g. stable/5.1.x
     assert "release_notes" in obs["extras"]
 
 
