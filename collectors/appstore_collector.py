@@ -1,11 +1,11 @@
-"""App Store collector — fetches the current rating of an iOS app.
+"""App Store 采集器 —— 拉取 iOS 应用的当前评分。
 
-Data source: iTunes Search API, endpoint ``GET https://itunes.apple.com/lookup?id={app_id}``
-(no auth key required).
+数据源：iTunes Search API，端点 ``GET https://itunes.apple.com/lookup?id={app_id}``
+（无需鉴权密钥）。
 
-Metrics produced:
-    - ``rating``:   average user rating (0.0 - 5.0, float)
-    - ``rating_count``: total number of ratings (int)
+产出指标：
+    - ``rating``:   平均用户评分（0.0 - 5.0，float）
+    - ``rating_count``: 评分总数（int）
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from tenacity import (
 
 from collectors.base import Collector, CollectorError
 
-_LOOKUP = "https://itunes.apple.com/lookup?id={app_id}"
+_LOOKUP = "https://itunes.apple.com/lookup?id={app_id}&country={country}"
 
 
 class AppStoreCollector(Collector):
@@ -30,18 +30,20 @@ class AppStoreCollector(Collector):
 
     source = "appstore"
 
-    def collect(self, app_id: str) -> dict[str, Any]:
+    def collect(self, app_id: str, country: str = "cn") -> dict[str, Any]:
         """Fetch the current average rating of an iOS app.
 
         Args:
             app_id: numeric Apple App Store app ID (e.g. "284882215" for Facebook).
+            country: two-letter country code for the iTunes storefront
+                (default "cn" — China). Change to "us" for US-only apps.
 
         Returns:
             Observation dict with metric "rating" (float). The rating count
             is attached as an extra for context.
         """
         product_id = f"appstore:{app_id}"
-        url = _LOOKUP.format(app_id=app_id)
+        url = _LOOKUP.format(app_id=app_id, country=country)
         try:
             data = self._get_json(url)
         except requests.RequestException as e:

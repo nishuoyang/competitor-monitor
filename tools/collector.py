@@ -1,4 +1,4 @@
-"""Data-collection tools. One tool per registered collector."""
+"""数据采集工具。每个已注册的采集器对应一个工具。"""
 
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def collect_product_price(
     return _store_observation(obs, store)
 
 
-def collect_appstore_rating(app_id: str, store: bool = True) -> dict[str, Any]:
+def collect_appstore_rating(app_id: str, country: str = "cn", store: bool = True) -> dict[str, Any]:
     """Collect the average user rating of an App Store app.
 
     Fetches via the iTunes Search API (no auth key needed) and stores the
@@ -81,13 +81,15 @@ def collect_appstore_rating(app_id: str, store: bool = True) -> dict[str, Any]:
 
     Args:
         app_id: numeric Apple App Store app ID (e.g. "284882215" for Facebook).
+        country: two-letter country code for the iTunes storefront,
+            default "cn" (China). Change to "us" for US-only apps.
         store: whether to persist the observation into raw_data.
 
     Returns:
         Observation dict with metric "rating" (float); extras contain
         rating_count and app_name.
     """
-    obs = create_collector("appstore").collect(app_id=app_id)
+    obs = create_collector("appstore").collect(app_id=app_id, country=country)
     return _store_observation(obs, store)
 
 
@@ -173,6 +175,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     "app_id": {
                         "type": "string",
                         "description": "Apple App Store numeric app ID, e.g. 284882215",
+                    },
+                    "country": {
+                        "type": "string",
+                        "description": "Two-letter country code for the iTunes storefront (default cn)",
                     },
                     "store": {
                         "type": "boolean",
