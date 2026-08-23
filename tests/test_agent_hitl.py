@@ -1,8 +1,7 @@
-"""Agent + langgraph HITL tests.
+"""Agent + langgraph HITL 测试。
 
-Runs the REAL graph with a scripted fake OpenAI client, so interrupt /
-resume / routing behavior is tested end-to-end without network or API
-costs.
+用脚本化的假 OpenAI 客户端运行真实图，从而在无网络、
+零 API 成本的情况下端到端测试 interrupt / resume / 路由行为。
 """
 
 from __future__ import annotations
@@ -18,11 +17,10 @@ from agent.core import Agent
 class ScriptedClient:
     """Fake OpenAI client replaying a fixed script of tool calls."""
 
-    def __init__(self, alert_args: dict | None):
-        self.alert_args = alert_args
+    def __init__(self, alert_args_list: list[dict] | None):
         self.script = []
-        if alert_args:
-            self.script.append({"name": "create_alert", "args": alert_args})
+        for args in (alert_args_list or []):
+            self.script.append({"name": "create_alert", "args": args})
 
     class _Completions:
         def __init__(self, owner: "ScriptedClient"):
@@ -72,12 +70,12 @@ class ScriptedClient:
         return types.SimpleNamespace(completions=self._Completions(self))
 
 
-def build_agent(alert_args: dict | None) -> Agent:
+def build_agent(alert_args_list: list[dict] | None) -> Agent:
     """Real Agent graph, but with the scripted client (no API key needed)."""
     agent = Agent.__new__(Agent)
     agent.model = "fake"
     agent.tools = []
-    agent.client = ScriptedClient(alert_args)
+    agent.client = ScriptedClient(alert_args_list)
     agent.approval_provider = None
     agent.graph = None  # lazy: compiled on first run with the current DB
     return agent
@@ -96,20 +94,20 @@ def no_webhook(monkeypatch):
 
 def test_critical_pauses(no_webhook, tmp_db):
     agent = build_agent(
-        {"product_id": "ecommerce:H1", "severity": "critical",
-         "detail": "价格暴跌", "alert_type": "price_drop"}
+        [{"product_id": "ecommerce:H1", "severity": "critical",
+          "detail": "价格暴跌", "alert_type": "price_drop"}]
     )
-    answer, pending = agent.run("检查 H1")
-    assert pending is not None
-    assert pending["severity"] == "critical"
+    answer, pending_alerts = agent.run("检查 H1")
+    assert pending_alerts
+    assert pending_alerts[0]["severity"] == "critical"
     # Run is not finished — no eval record yet
     assert tmp_db.eval_summary(7)["total_runs"] == 0
 
 
 def test_critical_approve_sends(no_webhook, tmp_db):
     agent = build_agent(
-        {"product_id": "ecommerce:H1", "severity": "critical",
-         "detail": "价格暴跌", "alert_type": "price_drop"}
+        [{"product_id": "ecommerce:H1", "severity": "critical",
+          "detail": "价格暴跌", "alert_type": "price_drop"}]
     )
     agent.run("检查 H1")
     answer = agent.resume(True)
@@ -121,8 +119,8 @@ def test_critical_approve_sends(no_webhook, tmp_db):
 
 def test_critical_reject_records(no_webhook, tmp_db):
     agent = build_agent(
-        {"product_id": "ecommerce:H1", "severity": "critical",
-         "detail": "价格暴跌", "alert_type": "price_drop"}
+        [{"product_id": "ecommerce:H1", "severity": "critical",
+          "detail": "价格暴跌", "alert_type": "price_drop"}]
     )
     agent.run("检查 H1")
     answer = agent.resume(False)
@@ -132,11 +130,11 @@ def test_critical_reject_records(no_webhook, tmp_db):
 
 def test_warning_does_not_pause(no_webhook, tmp_db):
     agent = build_agent(
-        {"product_id": "ecommerce:H1", "severity": "warning",
-         "detail": "价格小跌", "alert_type": "price_drop"}
+        [{"product_id": "ecommerce:H1", "severity": "warning",
+          "detail": "价格小跌", "alert_type": "price_drop"}]
     )
-    answer, pending = agent.run("检查 H1")
-    assert pending is None  # no interrupt
+    answer, pending_alerts = agent.run("检查 H1")
+    assert not pending_alerts  # no interrupt
     assert "完成" in answer
     # alert was created in DB
     rows = tmp_db.execute("SELECT * FROM alerts")
@@ -146,18 +144,18 @@ def test_warning_does_not_pause(no_webhook, tmp_db):
 
 def test_no_alert_routes_through(no_webhook, tmp_db):
     agent = build_agent(None)  # no create_alert call
-    answer, pending = agent.run("检查 H1")
-    assert pending is None
+    answer, pending_alerts = agent.run("检查 H1")
+    assert not pending_alerts
     assert "完成" in answer
     assert len(tmp_db.execute("SELECT * FROM alerts")) == 0
 
 
-def test_pending_alert_carries_real_alert_id(no_webhook, tmp_db):
-    """pending_alert must merge the create_alert RESPONSE (real DB id),
+def test_pending_alerts_carry_real_alert_ids(no_webhook, tmp_db):
+    """pending_alerts must merge the create_alert RESPONSE (real DB id),
     not just the LLM's args."""
     from agent.core import Agent
 
-    alert = Agent._last_created_alert(
+    alerts = Agent._all_created_alerts(
         [
             {
                 "role": "assistant",
@@ -185,5 +183,106 @@ def test_pending_alert_carries_real_alert_id(no_webhook, tmp_db):
             },
         ]
     )
-    assert alert["alert_id"] == 42
-    assert alert["suppressed"] is False
+    assert len(alerts) == 1
+    assert alerts[0]["alert_id"] == 42
+    assert alerts[0]["suppressed"] is False
+
+
+def test_multiple_alerts_collected(no_webhook, tmp_db):
+    """Multiple create_alert calls in one run should all be collected."""
+    from agent.core import Agent
+
+    alerts = Agent._all_created_alerts(
+        [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "create_alert",
+                            "arguments": json.dumps(
+                                {"product_id": "p1", "severity": "warning",
+                                 "detail": "d1", "alert_type": "t1"}
+                            ),
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": json.dumps(
+                    {"alert_id": 10, "created": True, "suppressed": False,
+                     "escalated": False}
+                ),
+            },
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "c2",
+                        "type": "function",
+                        "function": {
+                            "name": "create_alert",
+                            "arguments": json.dumps(
+                                {"product_id": "p2", "severity": "critical",
+                                 "detail": "d2", "alert_type": "t2"}
+                            ),
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c2",
+                "content": json.dumps(
+                    {"alert_id": 11, "created": True, "suppressed": False,
+                     "escalated": False}
+                ),
+            },
+        ]
+    )
+    assert len(alerts) == 2
+    assert alerts[0]["product_id"] == "p1"
+    assert alerts[1]["product_id"] == "p2"
+    assert alerts[1]["alert_id"] == 11
+
+
+def test_escalated_severity_synced(no_webhook, tmp_db):
+    """When create_alert escalates a warning to critical, the pending alert
+    must reflect the DB-level severity so routing goes to HITL confirm."""
+    from agent.core import Agent
+
+    alerts = Agent._all_created_alerts(
+        [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "create_alert",
+                            "arguments": json.dumps(
+                                {"product_id": "p", "severity": "warning",
+                                 "detail": "d", "alert_type": "t"}
+                            ),
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": json.dumps(
+                    {"alert_id": 5, "created": False, "suppressed": True,
+                     "escalated": True, "current_severity": "critical"}
+                ),
+            },
+        ]
+    )
+    assert len(alerts) == 1
+    assert alerts[0]["severity"] == "critical"  # synced from DB, not "warning"
+    assert alerts[0]["escalated"] is True

@@ -1,4 +1,4 @@
-"""Report tool tests: renders template, writes to disk, handles empty data."""
+"""报告工具测试：模板渲染、写入磁盘、空数据处理。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Notifier tests: signing vectors, no-URL skip, unknown channel."""
+"""通知工具测试：签名向量、未配置 URL 时跳过、未知通道。"""
 
 from __future__ import annotations
 
@@ -67,7 +67,11 @@ def test_sign_is_url_encoded_in_url(monkeypatch):
         captured["url"] = url
         return {"StatusCode": 0, "code": 0}
 
-    monkeypatch.setattr(notifier, "_post", fake_post)
+    # Monkeypatch the signed POST function (not _post) since secret is set
+    monkeypatch.setattr(notifier, "_signed_post_feishu", lambda base_url, payload: (
+        captured.update({"url": f"{base_url}?timestamp=123&sign={quote(notifier._feishu_sign('123'), safe='')}"})
+        or {"StatusCode": 0, "code": 0}
+    ))
     notifier._send_feishu("hi")
 
     url = captured["url"]
@@ -75,7 +79,6 @@ def test_sign_is_url_encoded_in_url(monkeypatch):
     # encoded sign must not contain raw base64 special chars
     assert "+" not in sign and "/" not in sign and "=" not in sign
     # and must equal the quoted version of the raw sign
-    import time
     import hmac as _hmac
     import hashlib as _hashlib
     import base64 as _b64

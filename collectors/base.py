@@ -1,17 +1,16 @@
-"""Collector base class — uniform interface for all data sources.
+"""采集器基类 —— 所有数据源的统一接口。
 
-Each collector implements :meth:`collect` and returns a single observation
-dict in a canonical shape:
+每个采集器实现 :meth:`collect`，返回单条规范格式的观测数据 dict：
 
     {
-        "product_id": str,      # stable identifier, e.g. "github:facebook/react"
-        "metric": str,          # metric name, e.g. "latest_version", "rating"
-        "value": Any,           # JSON-serializable value
-        "collected_at": str,    # ISO-8601 timestamp of collection
+        "product_id": str,      # 稳定标识符，如 "github:facebook/react"
+        "metric": str,          # 指标名，如 "latest_version"、"rating"
+        "value": Any,           # 可 JSON 序列化的值
+        "collected_at": str,    # 采集时刻的 ISO-8601 时间戳
     }
 
-New data sources (e-commerce, App Store, ...) subclass :class:`Collector`
-and register themselves in the factory so the Agent can address them by name.
+新增数据源（电商、App Store 等）只需继承 :class:`Collector` 并在工厂中注册，
+Agent 即可按名称寻址调用。
 """
 
 from __future__ import annotations

@@ -1,9 +1,9 @@
-"""Entry point for the competitor-monitor Agent.
+"""competitor-monitor Agent 的程序入口。
 
-Usage:
-    python main.py --repo "facebook/react" --check     # manual check
-    python main.py --task "..."                        # arbitrary task
-    python main.py --schedule "facebook/react"         # phase 2: daily scheduler
+用法:
+    python main.py --repo "facebook/react" --check     # 手动巡检
+    python main.py --task "..."                        # 自由任务
+    python main.py --schedule "facebook/react"         # 阶段2: 每日定时调度
 """
 
 from __future__ import annotations
@@ -171,13 +171,17 @@ def main() -> int:
         class CliApproval(ApprovalProvider):
             """Ask the human on the terminal; timeout auto-rejects."""
 
-            def confirm(self, alert: dict[str, Any]) -> str:
+            def confirm(self, alerts: list[dict[str, Any]]) -> str:
                 from threading import Timer
 
                 print("\n" + "=" * 60)
-                print("[HITL] Critical 告警待确认")
-                print(f"  product: {alert.get('product_id')}")
-                print(f"  detail : {alert.get('detail')}")
+                print(f"[HITL] {len(alerts)} 条 Critical 告警待确认")
+                for i, alert in enumerate(alerts, 1):
+                    escalated_tag = " [升级]" if alert.get("escalated") else ""
+                    print(f"  --- 告警 {i} ---")
+                    print(f"  product: {alert.get('product_id')}{escalated_tag}")
+                    print(f"  detail : {alert.get('detail')}")
+                    print(f"  alert  : #{alert.get('alert_id', '?')}")
                 print("=" * 60)
 
                 result: list[str] = []
@@ -206,11 +210,11 @@ def main() -> int:
 
         try:
             agent = Agent()  # HITL is driven by interrupt + resume, no provider needed here
-            answer, pending = agent.run(message)
-            if pending:
-                # A critical alert paused the run at the HITL gate.
-                # Ask the human, then feed the decision back via resume().
-                decision = CliApproval().confirm(pending)
+            answer, pending_alerts = agent.run(message)
+            if pending_alerts:
+                # One or more critical alerts paused the run at the HITL gate.
+                # Show all critical alerts, ask for one decision that applies to all.
+                decision = CliApproval().confirm(pending_alerts)
                 answer = agent.resume(decision == "approved")
         except AgentError as e:
             print(f"Agent failed: {e}", file=sys.stderr)

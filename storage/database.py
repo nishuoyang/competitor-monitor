@@ -1,7 +1,7 @@
-"""SQLite persistence for baselines, raw data and alerts.
+"""基线、原始数据与告警的 SQLite 持久化。
 
-The database module is deliberately free of any LLM logic. The Agent may
-only reach the database through the tool functions in ``tools/``.
+本数据库模块刻意不包含任何 LLM 逻辑。Agent 只能通过
+``tools/`` 中的工具函数访问数据库。
 """
 
 from __future__ import annotations
@@ -59,6 +59,21 @@ CREATE TABLE IF NOT EXISTS eval_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_eval_runs_created
     ON eval_runs(created_at);
+
+CREATE TABLE IF NOT EXISTS notification_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alert_id INTEGER,                  -- FK to alerts.id (nullable for console-only)
+    product_id TEXT NOT NULL,
+    channel TEXT NOT NULL,             -- feishu | dingtalk | console
+    success INTEGER NOT NULL,          -- 1 = sent, 0 = failed
+    error TEXT,                        -- error message when failed
+    message TEXT,                      -- truncated message sent
+    sent_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notification_logs_alert
+    ON notification_logs(alert_id);
+CREATE INDEX IF NOT EXISTS idx_notification_logs_sent
+    ON notification_logs(sent_at);
 
 CREATE TABLE IF NOT EXISTS monitored_products (
     product_id TEXT PRIMARY KEY,       -- e.g. "github:facebook/react"
@@ -227,6 +242,59 @@ class Database:
             "success_rate": round(success_n / total, 4) if total else None,
             "avg_latency_ms": round(by_success.get(1, {}).get("avg_ms", 0) or 0),
             "max_latency_ms": by_success.get(1, {}).get("max_ms") or 0,
+        }
+
+    # --- notification_logs ---
+
+    def insert_notification_log(
+        self,
+        alert_id: int | None,
+        product_id: str,
+        channel: str,
+        success: bool,
+        error: str | None = None,
+        message: str | None = None,
+    ) -> None:
+        """Record one notification send attempt for audit."""
+        self.execute(
+            "INSERT INTO notification_logs "
+            "(alert_id, product_id, channel, success, error, message, sent_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                alert_id,
+                product_id,
+                channel,
+                1 if success else 0,
+                error,
+                message[:500] if message else None,
+                datetime.now().isoformat(timespec="seconds"),
+            ),
+        )
+
+    def notification_summary(self, days: int = 7) -> dict[str, Any]:
+        """Aggregate notification success rate over the last `days` days."""
+        cutoff = _iso_days_ago(days)
+        rows = self.execute(
+            "SELECT channel, success, COUNT(*) AS n "
+            "FROM notification_logs WHERE sent_at >= ? "
+            "GROUP BY channel, success",
+            (cutoff,),
+        )
+        total = sum(r["n"] for r in rows)
+        sent = sum(r["n"] for r in rows if r["success"] == 1)
+        return {
+            "window_days": days,
+            "total_attempts": total,
+            "successful": sent,
+            "failed": total - sent,
+            "success_rate": round(sent / total, 4) if total else None,
+            "by_channel": {
+                r["channel"]: {
+                    "sent": r["n"] if r["success"] == 1 else 0,
+                    "failed": r["n"] if r["success"] == 0 else 0,
+                }
+                for r in rows
+            },
         }
 
     # --- monitored_products ---

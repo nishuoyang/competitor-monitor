@@ -1,4 +1,4 @@
-"""Alert tools tests: creation, dedup, duplicate check."""
+"""告警工具测试：创建、去重、重复检查。"""
 
 from __future__ import annotations
 

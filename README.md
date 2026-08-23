@@ -28,11 +28,13 @@ python main.py --repo "facebook/react" --check
 你会看到 agent 自主完成：**采集 → 基线对比 → 异常判定 → (critical 时暂停问你) → 推送 → 报告**。
 
 ```
-------------------------------------------------------------
-[HITL] Critical 告警待确认
+============================================================
+[HITL] 1 条 Critical 告警待确认
+  --- 告警 1 ---
   product: ecommerce:P1001
   detail : SKU P1001 当前价格 55.83，30 天基线 90.66，下跌 38.42%
-------------------------------------------------------------
+  alert  : #42
+============================================================
 发送该告警通知？(approve/reject) [reject]:
 ```
 
@@ -45,6 +47,7 @@ python main.py --repo "facebook/react" --check
 │   fetch_analyze ──► 路由 ──► confirm (interrupt!) ──► notify │
 │      (LLM ReAct        │       ↑ 人类决定                │   │
 │       采集+建告警)      │       └ approve/reject         │   │
+│      ⚠️ 看不到通知工具  │                                  │   │
 │                        └─► notify ◄─ warning/info 直通   │   │
 │                                              │            │
 └──────────────┬──────────────────────────────┼────────────┘
@@ -52,13 +55,15 @@ python main.py --repo "facebook/react" --check
     ┌──────────▼──────────┐        ┌──────────▼──────────┐
     │   tools/ (确定性)    │        │  collectors/ (策略)  │
     │  collect / baseline │        │  github / ecommerce │
-    │  alert / notifier   │        │  appstore / demo    │
-    │  report / eval      │        └──────────┬──────────┘
-    └──────────┬──────────┘                   │ tenacity 重试×3
+    │  alert / report     │        │  appstore / demo    │
+    │  eval / registry    │        └──────────┬──────────┘
+    │  notifier (仅内部)  │                   │ tenacity 重试×3
+    └──────────┬──────────┘                   │    签名每次重试刷新
                │                              │
     ┌──────────▼──────────────────────────────▼──────────┐
     │               storage/ SQLite (WAL)                │
     │   raw_data → baselines → alerts → eval_runs        │
+    │   monitored_products → notification_logs (审计)    │
     └────────────────────────────────────────────────────┘
 ```
 
@@ -74,11 +79,12 @@ python main.py --repo "facebook/react" --check
 3. 对比     compare_metrics(current, baseline, 0.1)
             │  纯代码精确比较 —— LLM 永不碰数学
             ▼ 偏差 > 10% ?
-4. 告警     create_alert(...)     ← 24h 同类型自动去重
-5. 门控     severity == critical ? ──► 暂停，问人类
-6. 推送     send_webhook_alert   ← 飞书/钉钉，HMAC 加签
-7. 报告     generate_report      ← Jinja2 渲染，落盘 data/reports/
-8. 复盘     eval_runs 记录       ← 成功率 / 延迟自动统计
+4. 告警     create_alert(...)     ← 24h 同类型自动去重；warning 重复自动升 critical
+5. 门控     any(severity == critical) ? ──► 暂停，问人类（支持多条同时确认）
+6. 推送     send_webhook_alert   ← 飞书/钉钉，富文本卡片，HMAC 加签（签名每次重试刷新）
+7. 审计     notification_logs    ← 每次发送成功/失败落库，可查成功率
+8. 报告     generate_report      ← Jinja2 渲染，落盘 data/reports/
+9. 复盘     eval_runs 记录       ← 成功率 / 延迟自动统计
 ```
 
 ## 🎯 设计亮点
@@ -86,11 +92,16 @@ python main.py --repo "facebook/react" --check
 | 设计 | 为什么 |
 | --- | --- |
 | **LLM 不做数学** | `compare_metrics` 是唯一数值比较入口。幻觉算错价格的告警是零容忍事故 |
+| **LLM 看不到通知工具** | 最小权限原则：通知工具从 LLM 的 tools 列表移除，由流水线节点直接调用 Python 函数。LLM **不可能**绕过 HITL 门控 |
 | **策略模式采集器** | 新增数据源 = 继承 `Collector` + 注册一行。统一 `{"product_id", "metric", "value", "collected_at"}` |
 | **HITL 门控在图上** | `interrupt()` 是**确定性暂停点**——"该不该问人"由 severity 决定，不由 LLM 心情 |
+| **升级 severity 同步** | `create_alert` 返回 `current_severity`，路由节点看到 DB 真实级别（不会因升级漏掉 HITL） |
+| **多条告警支持** | `pending_alerts` 列表收集所有告警，路由检查每一条是否有 critical |
 | **checkpoint 持久化** | SqliteSaver + WAL，进程崩了 resume 继续，不丢上下文 |
-| **告警自动去重** | 同 product+type 24h 内只发一次，不会半夜轰炸 |
+| **告警自动去重+升级** | 同 product+type 24h 内去重；warning 重复自动升 critical 并**重新通知** |
+| **通知审计日志** | `notification_logs` 表记录每次发送成功/失败，可查历史、统计成功率 |
 | **双通道统计异常** | 阈值比较（`compare_metrics`）抓"幅度"，Isolation Forest（`detect_outliers`）抓"形状" |
+| **签名重试安全** | 飞书/钉钉签名在每次重试时重新生成，防止指数退避导致签名过期 |
 | **自我评估** | 每次运行自动落 `eval_runs`——成功率不靠 LLM 自评，靠客观完成信号 |
 | **工具 docstring = 工具描述** | 注释即 Function Calling description，一处维护 |
 
@@ -123,23 +134,25 @@ python main.py --schedule --schedule-now   # 启动先跑一轮
 ## 🧪 测试
 
 ```bash
-python -m pytest              # 64 项本地测试（临时 DB 隔离，~7s）
+python -m pytest              # 66 项本地测试（临时 DB 隔离，~7s）
 python -m pytest -m network   # +2 项真实 API（GitHub / iTunes）
 ```
 
 网络测试默认跳过；HITL 用脚本化 fake LLM 跑**真实 langgraph 图**，零 API 成本。
 
-## 🗂️ 工具清单（17 个）
+## 🗂️ 工具清单（15 个 LLM 可见 + 2 个仅内部）
 
-| 类别 | 工具 |
-| --- | --- |
-| 采集 | `collect_latest_release` / `collect_product_price` / `collect_appstore_rating` |
-| 分析 | `get_baseline` / `compare_metrics` / `get_statistics` / `detect_outliers` / `predict_trend` |
-| 告警 | `create_alert` / `check_duplicate_alert` |
-| 通知 | `send_console_alert` / `send_webhook_alert` |
-| 报告 | `generate_report`（支持 `format=md/html`） |
-| 评估 | `eval_summary` |
-| 注册表 | `register_product` / `list_products` / `unregister_product` |
+| 类别 | 工具 | LLM 可见 |
+| --- | --- | --- |
+| 采集 | `collect_latest_release` / `collect_product_price` / `collect_appstore_rating` | ✅ |
+| 分析 | `get_baseline` / `compare_metrics` / `get_statistics` / `detect_outliers` / `predict_trend` | ✅ |
+| 告警 | `create_alert` / `check_duplicate_alert` | ✅ |
+| 通知 | `send_console_alert` / `send_webhook_alert` | ❌ 仅内部 |
+| 报告 | `generate_report`（支持 `format=md/html`） | ✅ |
+| 评估 | `eval_summary` | ✅ |
+| 注册表 | `register_product` / `list_products` / `unregister_product` | ✅ |
+
+> ⚠️ 通知工具（`send_console_alert` / `send_webhook_alert`）**故意不注册到 LLM 的 tools 列表**。LLM 看不到它们，所以不可能绕过 HITL 门控自行发通知。通知由 `_notify()` 节点直接调用 Python 函数完成。
 
 ## 🗄️ 数据（SQLite，`data/monitor.db`）
 
@@ -147,29 +160,42 @@ python -m pytest -m network   # +2 项真实 API（GitHub / iTunes）
 | --- | --- |
 | `raw_data` | 每次采集的原始观测（JSON value） |
 | `baselines` | 计算好的基线缓存（按 window_days） |
-| `alerts` | 告警（24h 去重键：product_id + alert_type；warning 重复自动升 critical） |
+| `alerts` | 告警（24h 去重键：product_id + alert_type；warning 重复自动升 critical；返回 `current_severity` 同步路由） |
 | `eval_runs` | 每次运行的成败/延迟（成功率统计） |
 | `monitored_products` | 注册表：调度器监控哪些产品（source/args/metric） |
+| `notification_logs` | 通知审计：每次发送的 channel/success/error/message（可查成功率） |
 
 ## 🧭 项目结构
 
 ```
 competitor-monitor/
 ├── main.py                  # 入口：手动 / 定时
+├── config.py                # 集中配置（环境变量 + 默认值）
 ├── agent/                   # langgraph 图 + prompt
-├── tools/                   # 17 个确定性工具
+│   ├── core.py              # Agent 类、HITL 门控、图节点、工具注册
+│   └── prompts.py           # 系统提示词（ReAct + 工具说明 + 输出格式）
+├── tools/                   # 15 个 LLM 可见 + 2 个仅内部工具
+│   ├── helpers.py           # 共享 DB 单例
+│   ├── collector.py         # 采集工具
+│   ├── baseline.py          # 基线/比较/统计/离群/趋势
+│   ├── alert.py             # 告警创建+去重+升级
+│   ├── notifier.py          # 通知（仅内部，飞书/钉钉/console）
+│   ├── report.py            # Jinja2 报告渲染
+│   ├── eval.py              # 评估统计
+│   └── registry.py          # 产品注册表
 ├── collectors/              # 采集器（策略模式）
-├── storage/                 # SQLite 封装
+├── storage/                 # SQLite 封装（6 张表）
 ├── scheduler/               # APScheduler
-├── templates/               # Jinja2 报告模板
-├── tests/                   # pytest（64 项）
+├── templates/               # Jinja2 报告模板（md + html）
+├── tests/                   # pytest（66 项）
 └── .github/workflows/       # GitHub Actions CI
 ```
 
 ## 📌 已知注意点
 
 - **Steam++ 加速器会劫持 HTTPS**（Windows）→ `CERTIFICATE_VERIFY_FAILED`，退出即可。禁止 `verify=False` 绕过（泄露 token）
-- 飞书 webhook 短时间连续调用会被限流，返回误导性的 `19021`，冷却 ~60s 恢复
+- **飞书 19021 的根因是 sign 未 URL 编码**：base64 签名含 `+` `/` `=`，必须 `quote(sign, safe='')`（已修）
+- **飞书签名必须每次重试刷新**：tenacity 指数退避最大 10s，旧签名可能过期（已修：`_signed_post_feishu` 在重试循环内生成签名）
 - GitHub 匿名 API 60 次/小时，建议配 token
 - Windows 控制台中文乱码是 GBK 显示问题，日志文件（UTF-8）正常
 

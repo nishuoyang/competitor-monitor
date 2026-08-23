@@ -1,7 +1,7 @@
-"""Central configuration for the competitor monitor agent.
+"""竞品监控 Agent 的集中配置。
 
-All settings are read from environment variables first (see .env.example),
-falling back to the defaults below.
+所有配置项优先从环境变量读取（参见 .env.example），
+未设置时回退到下面的默认值。
 """
 
 import os

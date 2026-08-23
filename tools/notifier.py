@@ -1,8 +1,8 @@
-"""Notification tools. Console (phase 1) + Feishu / DingTalk webhooks.
+"""通知工具。控制台输出（阶段1）+ 飞书 / 钉钉 webhook。
 
-Channels are configured via .env (FLYBOOK_WEBHOOK_URL / DINGTALK_WEBHOOK_URL,
-both with optional HMAC-SHA256 signing secrets). A channel with no webhook
-URL configured is silently skipped, so the same agent code runs anywhere.
+通道通过 .env 配置（FLYBOOK_WEBHOOK_URL / DINGTALK_WEBHOOK_URL，
+均可选配置 HMAC-SHA256 加签密钥）。未配置 webhook URL 的通道
+会被静默跳过，因此同一份 agent 代码在任何环境都能运行。
 """
 
 from __future__ import annotations
@@ -96,14 +96,13 @@ def _send_feishu(message: str, format: str = "text") -> dict[str, Any]:
         payload = {"msg_type": "post", "content": {"post": {"zh-CN": {"title": "竞品监控告警", "content": paragraphs}}}}
     else:
         payload = {"msg_type": "text", "content": {"text": message}}
-    if config.FLYBOOK_WEBHOOK_SECRET:
-        timestamp = str(int(time.time()))
-        # sign is base64 (may contain + / =) — URL-encode or Feishu's
-        # signature check sees a corrupted value and returns 19021.
-        url = f"{url}?timestamp={timestamp}&sign={quote(_feishu_sign(timestamp), safe='')}"
     try:
-        resp = _post(url, payload)
-        data = resp
+        if config.FLYBOOK_WEBHOOK_SECRET:
+            # Signed POST — signature regenerated on each retry attempt
+            # so a slow retry doesn't send an expired timestamp.
+            data = _signed_post_feishu(url, payload)
+        else:
+            data = _post(url, payload)
         ok = data.get("StatusCode") == 0 or data.get("code") == 0
         if not ok:
             return {"channel": "feishu", "sent": False, "error": str(data)[:200]}
@@ -143,11 +142,12 @@ def _send_dingtalk(message: str, format: str = "text") -> dict[str, Any]:
         }
     else:
         payload = {"msgtype": "text", "text": {"content": message}}
-    if config.DINGTALK_WEBHOOK_SECRET:
-        timestamp = str(round(time.time() * 1000))  # DingTalk requires millisecond precision
-        url = f"{url}&timestamp={timestamp}&sign={quote(_dingtalk_sign(timestamp), safe='')}"
     try:
-        data = _post(url, payload)
+        if config.DINGTALK_WEBHOOK_SECRET:
+            # Signed POST — signature regenerated on each retry attempt.
+            data = _signed_post_dingtalk(url, payload)
+        else:
+            data = _post(url, payload)
         ok = data.get("errcode") == 0
         if not ok:
             return {"channel": "dingtalk", "sent": False, "error": str(data)[:200]}
@@ -175,6 +175,42 @@ def _dingtalk_sign(timestamp: str) -> str:
 )
 def _post(url: str, payload: dict[str, Any]) -> dict[str, Any]:
     """POST with tenacity exponential backoff (3 attempts max)."""
+    resp = requests.post(url, json=payload, timeout=15)
+    resp.raise_for_status()
+    return resp.json()
+
+
+@retry(
+    reraise=True,
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=1, max=10),
+    retry=retry_if_exception_type((requests.RequestException,)),
+)
+def _signed_post_feishu(base_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """POST to Feishu with fresh signature on each retry attempt.
+
+    The timestamp + sign are regenerated inside the retry loop so a slow
+    retry (up to 10s backoff) doesn't send an expired signature.
+    """
+    timestamp = str(int(time.time()))
+    # sign is base64 (may contain + / =) — URL-encode or Feishu's
+    # signature check sees a corrupted value and returns 19021.
+    url = f"{base_url}?timestamp={timestamp}&sign={quote(_feishu_sign(timestamp), safe='')}"
+    resp = requests.post(url, json=payload, timeout=15)
+    resp.raise_for_status()
+    return resp.json()
+
+
+@retry(
+    reraise=True,
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=1, max=10),
+    retry=retry_if_exception_type((requests.RequestException,)),
+)
+def _signed_post_dingtalk(base_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """POST to DingTalk with fresh signature on each retry attempt."""
+    timestamp = str(round(time.time() * 1000))  # DingTalk requires ms precision
+    url = f"{base_url}&timestamp={timestamp}&sign={quote(_dingtalk_sign(timestamp), safe='')}"
     resp = requests.post(url, json=payload, timeout=15)
     resp.raise_for_status()
     return resp.json()

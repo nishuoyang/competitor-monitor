@@ -1,1 +1,1 @@
-"""Storage layer: SQLite access."""
+"""存储层：SQLite 访问。"""

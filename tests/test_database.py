@@ -1,4 +1,4 @@
-"""Database layer tests: schema, CRUD, dedup, eval aggregation."""
+"""数据库层测试：表结构、增删改查、去重、评估聚合。"""
 
 from __future__ import annotations
 

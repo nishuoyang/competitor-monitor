@@ -1,8 +1,7 @@
-"""Report generation tool — renders structured monitoring reports from
-Jinja2 templates and writes them to disk.
+"""报告生成工具 —— 用 Jinja2 模板渲染结构化监控报告并写入磁盘。
 
-Reports land in data/reports/ (gitignored). The template lives at
-templates/report.md.j2 and can be edited without touching code.
+报告输出到 data/reports/（已 gitignore）。模板位于
+templates/report.md.j2，可独立编辑而无需改动代码。
 """
 
 from __future__ import annotations

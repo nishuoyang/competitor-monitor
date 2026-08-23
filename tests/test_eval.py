@@ -1,4 +1,4 @@
-"""Eval tools tests: record + aggregation."""
+"""评估工具测试：运行记录与聚合统计。"""
 
 from __future__ import annotations
 

@@ -1,17 +1,15 @@
-"""E-commerce price collectors.
+"""电商价格采集器。
 
-Two sources behind the same strategy interface:
+同一策略接口下的两个数据源：
 
-- ``ecommerce_http``: fetches the current price of a product from a
-  generic HTTP price endpoint (e.g. an internal catalog API or a
-  scraping service). The endpoint contract is:
+- ``ecommerce_http``：从通用 HTTP 价格端点获取产品当前价格
+  （如内部目录 API 或爬虫服务）。端点契约：
   ``GET {base_url}/products/{sku}/price``  ->  ``{"price": 123.45, "currency": "CNY"}``
-- ``ecommerce_demo``: deterministic simulated prices (seeded random walk
-  with occasional jumps). Useful for tests and for demoing the anomaly
-  pipeline without a real store.
+- ``ecommerce_demo``：确定性模拟价格（带偶发跳变的种子随机游走）。
+  用于测试，以及在没有真实店铺的情况下演示异常流水线。
 
-Metrics produced:
-    - ``price``: current price (float) of a product.
+产出指标：
+    - ``price``: 产品当前价格（float）。
 """
 
 from __future__ import annotations

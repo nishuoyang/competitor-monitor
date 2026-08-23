@@ -1,4 +1,4 @@
-"""Baseline tools tests: compare_metrics, detect_outliers, statistics."""
+"""基线工具测试：compare_metrics、detect_outliers、统计函数。"""
 
 from __future__ import annotations
 

@@ -1,1 +1,1 @@
-"""Collector framework: strategy pattern base class."""
+"""采集器框架：策略模式基类。"""

@@ -17,18 +17,18 @@ main.py 解析参数 ──► 构造 Agent ──► graph.invoke()
 │                                                       │
 │  fetch_analyze ──► 路由判定 ──► confirm (仅 critical)  │
 │   (LLM ReAct 循环)   │            │                    │
-│                       │            ▼ approve          │
-│                       └───►  notify ◄──┐ reject       │
+│   ⚠️ LLM 看不到      │            ▼ approve          │
+│    通知工具           └───►  notify ◄──┐ reject       │
 │                                 │       │             │
 │                                 ▼       │             │
 │                              report ◄───┘             │
 └───────────────────────────────────────────────────────┘
   │
   ▼
-评估记录 (eval_runs) + 落库 (raw_data/baselines/alerts) + 产物 (报告文件)
+评估记录 (eval_runs) + 落库 (raw_data/baselines/alerts/notification_logs) + 产物 (报告文件)
 ```
 
-**核心原则贯穿全程**：LLM 只决策，代码只计算。
+**核心原则贯穿全程**：LLM 只决策，代码只计算，通知由流水线节点发出。
 
 ---
 
@@ -99,13 +99,16 @@ BlockingScheduler (主进程阻塞)
 创建 OpenAI client (base_url 支持 DeepSeek 等兼容端点)
   │
   ▼
-_build_tools() ──► 合并 7 个 tools 模块的 TOOL_SPECS ──► 17 个工具
-  │                （collector/baseline/alert/notifier/report/eval）
+_build_tools() ──► 合并 6 个 tools 模块的 TOOL_SPECS ──► 15 个 LLM 可见工具
+  │                （collector/baseline/alert/report/eval/registry）
+  │                ⚠️ notifier_tools 故意排除 —— LLM 看不到通知工具
   ▼
 graph = None ← 惰性编译（首次 run 时才 _build_graph，绑定当前 DB 连接）
 ```
 
-**关键设计**：graph 惰性编译。`_build_graph()` 里的 `_checkpointer()` 会新建独立 SQLite 连接（`check_same_thread=False` + WAL），这是 langgraph 节点跑 worker 线程的并发要求。
+**关键设计**：
+1. graph 惰性编译。`_build_graph()` 里的 `_checkpointer()` 会新建独立 SQLite 连接（`check_same_thread=False` + WAL），这是 langgraph 节点跑 worker 线程的并发要求。
+2. **最小权限**：通知工具（`send_console_alert` / `send_webhook_alert`）不在 `_build_tools()` 中，也不在 `_TOOL_FUNCTIONS` 分发表中。LLM **根本不知道它们存在**，所以不可能绕过 HITL 门控自行发通知。通知由 `_notify()` 节点直接调用 Python 函数完成。
 
 ---
 
@@ -124,34 +127,38 @@ START ──► fetch_analyze ──► [路由] ──► confirm ──► not
 
 | 节点 | 函数 | 职责 | 产出 |
 | --- | --- | --- | --- |
-| `fetch_analyze` | `_node_fetch_analyze` | 驱动 LLM ReAct 循环（见 §4） | `messages` 完整对话、`final_answer`、`pending_alert`（从 transcript 提取最后一次 create_alert） |
-| 路由 | `_route_after_fetch` | **确定性判断**：`pending_alert.severity == "critical"` ? confirm : notify | 分支选择 |
-| `confirm` | `_node_confirm` | `interrupt(alert)` 暂停图，等人类决策 | resume 后写 `approval: approved/rejected` |
-| `notify` | `_node_notify` | 按 approval 发通知或记录拒绝 | 无状态产出 |
+| `fetch_analyze` | `_node_fetch_analyze` | 驱动 LLM ReAct 循环（见 §4） | `messages` 完整对话、`final_answer`、`pending_alerts`（从 transcript 提取**所有** create_alert 调用） |
+| 路由 | `_route_after_fetch` | **确定性判断**：`pending_alerts` 中**任意一条** `severity == "critical"` ? confirm : notify | 分支选择 |
+| `confirm` | `_node_confirm` | `interrupt(critical_alerts)` 暂停图，等人类决策（展示所有 critical 告警） | resume 后写 `approval: approved/rejected` |
+| `notify` | `_node_notify` | 遍历 pending_alerts，按 approval 发通知或记录拒绝；跳过已去重且未升级的告警 | 无状态产出 |
 | `report` | `_node_report` | 透传 final_answer | — |
 
 ### 3.3 路由判定（纯代码，不靠 LLM）
 
-`_route_after_fetch` 扫描 transcript 中**最后一次** `create_alert` 工具调用的参数：
+`_route_after_fetch` 检查 `pending_alerts` **列表**中是否有任何 critical 告警：
 
 ```python
-if alert and alert.get("severity") == "critical":
+alerts = state.get("pending_alerts", [])
+if any(a.get("severity") == "critical" for a in alerts):
     return "confirm"   # 走 HITL
 return "notify"        # warning/info/无告警直通
 ```
 
-**要点**：severity 是 LLM 在 create_alert 参数里给的，但"该不该暂停"是代码定的——LLM 无法绕开门控。
+**要点**：
+- severity 来自两条路径：LLM 在 `create_alert` 参数里给的（原始值），以及 DB 升级后 `_all_created_alerts` 同步的 `current_severity`。路由看到的是**最终真实级别**
+- "该不该暂停"是代码定的——LLM 无法绕开门控（通知工具也不在 tools 列表里）
+- 多条告警只要有一条是 critical 就走 confirm
 
 ### 3.4 HITL 暂停与恢复
 
 ```
 run() 第一次 invoke
-  └─► fetch_analyze 完成 ──► 路由 critical ──► confirm 节点 interrupt()
+  └─► fetch_analyze 完成 ──► 路由发现 critical ──► confirm 节点 interrupt(critical_alerts)
         └─► langgraph 抛 __interrupt__，invoke 返回
 run() 检查 checkpoint.next（非空 = 确实暂停）
-  └─► 返回 (final_answer, pending_alert)  ← main.py 拿到 pending 就知道要问人
+  └─► 返回 (final_answer, pending_alerts)  ← main.py 拿到列表就知道要问人
 
-main.py: CliApproval().confirm(pending)  →  打印待确认信息，读 stdin
+main.py: CliApproval().confirm(pending_alerts)  →  打印所有 critical 告警列表，读 stdin
   └─► agent.resume(decision == "approved")
         └─► graph.invoke(Command(resume=decision))
               └─► interrupt() 的返回值 = decision
@@ -169,6 +176,21 @@ input() 读到输入 → timer.cancel()
 答案 ∈ {approve, y, yes} → approved，否则 rejected
 ```
 
+CLI 确认界面展示所有 critical 告警：
+```
+============================================================
+[HITL] 2 条 Critical 告警待确认
+  --- 告警 1 ---
+  product: github:facebook/react [升级]
+  detail : 版本从 v19.0.0 回退到 v18.3.1
+  alert  : #42
+  --- 告警 2 ---
+  product: ecommerce:P1001
+  detail : 价格暴跌 38.42%
+  alert  : #43
+============================================================
+```
+
 ---
 
 ## 4. LLM ReAct 循环（fetch_analyze 节点内部）
@@ -181,7 +203,7 @@ messages = [system(prompts.py), user(任务消息)]
   ▼
 for _ in range(MAX_STEPS=15):          # 硬上限，防失控烧钱
   │
-  ├─► OpenAI chat.completions.create(model, messages, tools=13个工具定义)
+  ├─► OpenAI chat.completions.create(model, messages, tools=15个工具定义)
   │
   ├─► 有 tool_calls ?
   │     ├─ YES: messages += [assistant消息, 每个调用的tool结果]
@@ -190,7 +212,7 @@ for _ in range(MAX_STEPS=15):          # 硬上限，防失控烧钱
   │     └─ NO:  循环结束，message.content 即最终报告
   │
   ▼
-返回 {messages, final_answer, pending_alert(提取)}
+返回 {messages, final_answer, pending_alerts(提取所有)}
 ```
 
 ### 4.2 System Prompt 约束（agent/prompts.py）
@@ -204,7 +226,7 @@ LLM 被明确告知：
 6. 工具出错就优雅结束，不瞎重试不编数据
 7. 不向用户要确认，自主跑完
 
-**要点**：第 4 条是把通知移出 LLM 控制的关键——LLM 造不出假告警推送。
+**要点**：第 4 条是**纵深防御**——主防线是通知工具根本不在 tools 列表里（LLM 看不到），prompt 里再写一遍是双保险。即使未来有人误把通知工具加回列表，prompt 约束也能拦住大部分情况。
 
 ---
 
@@ -225,7 +247,9 @@ LLM 输出 tool_calls → _dispatch(call)
   └─ 结果作为 role=tool 消息回填 messages
 ```
 
-### 5.2 17 个工具明细
+### 5.2 工具清单（15 个 LLM 可见 + 2 个仅内部）
+
+#### LLM 可见工具（15 个，注册在 `_build_tools()` + `_TOOL_FUNCTIONS`）
 
 | 工具 | 模块 | 参数 | 返回要点 | 副作用 |
 | --- | --- | --- | --- | --- |
@@ -237,15 +261,22 @@ LLM 输出 tool_calls → _dispatch(call)
 | `get_statistics` | baseline | product_id, metric, days | mean/median/stddev/min/max | 无 |
 | `detect_outliers` | baseline | product_id, metric, days, current, contamination=0.05 | fitted(需10+点)/history_outliers/current_is_outlier | 无（sklearn Isolation Forest） |
 | `predict_trend` | baseline | product_id, metric, days, horizon=7 | fitted(需3+点)/direction/slope_per_day/predicted_value/change_ratio | 无（线性回归） |
-| `create_alert` | alert | product_id, severity, detail, alert_type=anomaly | alert_id/created/suppressed/**escalated** | 写 alerts 表（24h 去重 + 重复自动升级） |
+| `create_alert` | alert | product_id, severity, detail, alert_type=anomaly | alert_id/created/suppressed/**escalated**/**current_severity** | 写 alerts 表（24h 去重 + 重复自动升级） |
 | `check_duplicate_alert` | alert | product_id, alert_type, hours | is_duplicate/existing_alert_id | 无 |
-| `send_console_alert` | notifier | message | sent=true | 打印（备用通道） |
-| `send_webhook_alert` | notifier | message, channel=null, format=text/rich | results[每通道 sent/skipped/error] | POST 飞书/钉钉（HMAC 加签，sign URL 编码） |
 | `generate_report` | report | summary, checks, alerts, findings, scope, format=md/html | report_path/chars/template/format | 写 data/reports/report-时间戳.(md\|html) |
 | `eval_summary` | eval | days=7 | total/success/success_rate/avg_latency | 无 |
 | `register_product` | registry | product_id, source, metric, args | registered/source/metric/args | 写 monitored_products（source 校验） |
 | `list_products` | registry | active_only=true | products[product_id/source/args/metric/active] | 无 |
 | `unregister_product` | registry | product_id | deactivated/product_id | monitored_products active=0 |
+
+#### 仅内部工具（2 个，不在 `_build_tools()` 和 `_TOOL_FUNCTIONS` 中）
+
+| 工具 | 模块 | 调用方式 | 说明 |
+| --- | --- | --- | --- |
+| `send_console_alert` | notifier | `_notify()` 直接调用 Python 函数 | Webhook 全失败时的 fallback |
+| `send_webhook_alert` | notifier | `_notify()` 直接调用 Python 函数 | 飞书/钉钉推送，HMAC 加签 |
+
+**安全设计**：这两个工具不注册到 LLM 的 tools 列表。LLM 看不到它们，所以不可能绕过 HITL 门控自行发通知。
 
 ### 5.3 网络请求约定（所有 HTTP 采集器/通知）
 
@@ -259,22 +290,75 @@ tenacity: retry_if_exception_type(RequestException)
 
 ## 6. 通知阶段（notify 节点）
 
+### 6.1 通知流程
+
 ```
 _node_notify(state):
-  ├─ 无 pending_alert → 直接返回（无告警巡检）
+  ├─ pending_alerts 为空 → 直接返回（无告警巡检）
   ├─ approval == "rejected" → final_answer 记"被拒绝发送"，不发任何推送
-  └─ 其他（approved 或 warning/info 直通）→ _notify(alert):
-        message = "[告警] {product_id} severity={severity} {detail}"
-        send_webhook_alert(message)   ← 默认通道
-          └─ 所有通道都 skipped/sent=false → send_console_alert(message) 兜底
+  └─ 其他（approved 或 warning/info 直通）→ 遍历每条告警：
+        ├─ suppressed=True AND escalated=False → 跳过（纯去重，已通知过）
+        └─ 其他（新告警 / 升级告警）→ _notify(alert):
+              构建结构化富文本消息（见 §6.2）
+              send_webhook_alert(message, format="rich")   ← 默认通道
+                └─ 每通道结果写 notification_logs 表
+                └─ 所有通道都失败 → send_console_alert(message) 兜底
+                     └─ console 结果也写 notification_logs 表
 ```
 
-**飞书/钉钉通道细节**：
+### 6.2 通知消息格式
+
+```
+🚨 竞品监控告警
+产品: github:facebook/react
+级别: critical
+详情: 版本从 v19.0.0 回退到 v18.3.1
+告警ID: #42
+⚠️ [升级] 同类告警重复出现，已自动升级     ← 仅 escalated=True 时
+📋 此告警在去重窗口内已有记录              ← 仅 suppressed=True 时
+时间: 2026-03-09 14:30:00
+```
+
+通过 `format="rich"` 发送：
+- **飞书**：`post` 卡片（每行一个段落，标题"竞品监控告警"）
+- **钉钉**：markdown 类型
+
+### 6.3 飞书/钉钉通道细节
+
 - 飞书：`?timestamp={秒}&sign=base64(hmac(key=timestamp\nsecret, msg=''))`
 - 钉钉：`&timestamp={毫秒}&sign=base64(hmac(key=secret, msg=timestamp\nsecret))`
 - **sign 必须 URL 编码**（`quote(sign, safe='')`）——base64 含 `+` `/` `=`，不编码会被 URL 解码篡改 → 飞书 19021
-- `format="rich"`：飞书发 `post` 卡片（每行一个段落，标题"竞品监控告警"）、钉钉发 markdown 类型
+- **签名在每次重试时重新生成**：`_signed_post_feishu` / `_signed_post_dingtalk` 在 tenacity 重试循环内生成 timestamp + sign，防止指数退避导致签名过期
 - 未配置 URL 的通道返回 `skipped`，不报错
+
+### 6.4 通知审计（notification_logs 表）
+
+每次发送尝试（无论成功/失败）都记录：
+
+| 字段 | 说明 |
+| --- | --- |
+| `alert_id` | 关联的告警 ID（nullable，console fallback 时可能为 null） |
+| `product_id` | 产品标识 |
+| `channel` | feishu / dingtalk / console |
+| `success` | 1=发送成功，0=失败 |
+| `error` | 失败原因 |
+| `message` | 发送的消息（截断 500 字） |
+| `sent_at` | 发送时间 |
+
+可通过 `notification_summary(days)` 查询聚合统计：
+```python
+{
+    "window_days": 7,
+    "total_attempts": 15,
+    "successful": 13,
+    "failed": 2,
+    "success_rate": 0.8667,
+    "by_channel": {
+        "feishu": {"sent": 10, "failed": 1},
+        "dingtalk": {"sent": 3, "failed": 1}
+    }
+}
+```
 
 ---
 
@@ -285,12 +369,25 @@ _node_notify(state):
 ```
 重复告警触发时：
   ├─ 原 severity == warning → 升级为 critical + detail 追加 "[升级: 同类告警重复出现]"
+  │                            → 返回 current_severity: "critical"
   ├─ 原 severity == critical → 保持 critical + detail 追加 "[重复确认]"
+  │                            → 返回 current_severity: "critical"
   └─ 原 severity == info     → 不变
-返回 escalated: true/false 标记
+                               → 返回 current_severity: "info"
+返回 escalated: true/false + current_severity: 实际级别
 ```
 
-语义：一次大跌可能是噪音，**同类型反复出现是真实问题的信号**——升级确保重复异常被提升到 HITL 门控（critical 会暂停确认）。
+语义：一次大跌可能是噪音，**同类型反复出现是真实问题的信号**——升级确保重复异常被提升到 HITL 门控。
+
+**severity 同步链路**：
+```
+create_alert 返回 current_severity: "critical"
+  → _all_created_alerts 检测到 escalated=True，用 current_severity 覆盖 LLM 传入的 severity
+    → pending_alerts 里的 severity 变为 "critical"（即使 LLM 传的是 "warning"）
+      → _route_after_fetch 看到 critical → 走 confirm 节点
+```
+
+**升级告警重新通知**：`_node_notify` 只跳过 `suppressed=True AND escalated=False` 的告警（纯去重，已通知过）；`escalated=True` 的告警即使 `suppressed=True` 也会重新通知（因为是升级告警，需要让团队知道异常级别提升了）。
 
 ---
 
@@ -342,8 +439,10 @@ Database 单例（tools/helpers.get_db()，线程锁保护）
   ├─ baselines   均值缓存：(product_id, metric, window_days) 主键 upsert
   ├─ alerts      告警 1 行：product_id, alert_type, severity, detail, created_at
   │              去重查询：同 product+type 且 created_at ≥ now-24h → 抑制 + 升级
+  │              升级时 severity 原地更新 + 返回 current_severity
   ├─ eval_runs   每次运行 1 行：task, success, error, tool_calls, latency_ms
-  └─ monitored_products  注册表：product_id, source, args(JSON), metric, active
+  ├─ monitored_products  注册表：product_id, source, args(JSON), metric, active
+  └─ notification_logs   通知审计：alert_id, product_id, channel, success, error, message, sent_at
 ```
 
 所有写操作经 `threading.Lock` 串行化；checkpoint 走**独立连接**（WAL 模式）避免与工具读写抢锁。
@@ -355,7 +454,7 @@ Database 单例（tools/helpers.get_db()，线程锁保护）
 ### 10.1 本地测试
 
 ```
-python -m pytest              # 64 项，临时 DB 隔离，~7s
+python -m pytest              # 66 项，临时 DB 隔离，~7s
 python -m pytest -m network   # +2 项真实 API（GitHub/iTunes）
 ```
 
@@ -365,13 +464,11 @@ python -m pytest -m network   # +2 项真实 API（GitHub/iTunes）
 | test_database.py | 建表/CRUD/窗口过滤/upsert/去重过期/eval 聚合 |
 | test_baseline.py | compare_metrics 8 边界/均值/统计/IF 拟合与分类/趋势预测 |
 | test_collectors.py | 工厂注册/demo 确定性（含跨进程）/错误路径/落库 |
-| test_notifier.py | 飞书钉钉签名向量/无 URL 跳过/未知通道/rich payload |
+| test_notifier.py | 飞书钉钉签名向量/无 URL 跳过/未知通道/rich payload/URL 编码 |
 | test_alert.py | 创建/去重/不同 type+product 不误杀/重复升级 |
 | test_registry.py | 注册/无效源拒绝/upsert/停用保留 |
 | test_report.py | 渲染全 section/空态/文件名/HTML 格式 |
-| test_agent_hitl.py | 真实 langgraph + 脚本化 fake LLM：critical 暂停/approve/reject/warning 直通/无告警/alert_id 合并 |
-| test_eval.py | record+聚合 |
-| test_agent_hitl.py | 真实 langgraph + 脚本化 fake LLM：critical 暂停/approve/reject/warning 直通/无告警 |
+| test_agent_hitl.py | 真实 langgraph + 脚本化 fake LLM：critical 暂停/approve/reject/warning 直通/无告警/alert_id 合并/多条告警收集/升级 severity 同步 |
 | test_eval.py | record+聚合 |
 
 **隔离机制**：`tmp_db` fixture 把 `config.DB_PATH` 指向 tmp_path 并重置 `get_db()` 单例——测试写临时库，不碰真实 `data/monitor.db`。
@@ -391,15 +488,19 @@ push/PR → ubuntu-latest × [Python 3.10, 3.12]
 | 症状 | 原因 | 处理 |
 | --- | --- | --- |
 | `CERTIFICATE_VERIFY_FAILED` | Steam++ 加速器劫持 TLS（Windows） | 退出 Steam++（查 `Steam++.Accelerator` 进程）；禁 verify=False |
-| 飞书 `19021 sign match fail` | 短时间连续调用限流 | 冷却 ~60s 重试；日常单次不受影响 |
+| 飞书 `19021 sign match fail` | **sign 未 URL 编码**（base64 含 +/=） | 已修：`quote(sign, safe='')`；勿误判为限流 |
+| 飞书签名过期（重试后 19021） | 签名在重试外生成，退避后 timestamp 过期 | 已修：`_signed_post_feishu` 在重试循环内生成签名 |
 | 钉钉 `310000` | 时间戳单位错（秒 vs 毫秒） | 已修：URL 与签名共用毫秒 |
-| `Unknown tool: xxx` | 新增工具漏注册 `_TOOL_FUNCTIONS` | 检查三处注册（TOOL_SPECS/分发表/prompt） |
+| `Unknown tool: xxx` | 新增工具漏注册 `_TOOL_FUNCTIONS` | 检查注册规则（TOOL_SPECS/分发表/prompt）；通知工具**故意不注册** |
+| LLM 自行调用 send_webhook_alert | 通知工具误注册到 `_build_tools()` | 立即从 `_build_tools()` 和 `_TOOL_FUNCTIONS` 移除 notifier_tools |
 | `sqlite3.OperationalError: not an error` | 连接共享/跨线程 | 已修：SqliteSaver 独立连接 + WAL |
 | `Agent exceeded max steps` | ReAct 超过 15 轮 | 提高 MAX_STEPS 或精简任务 |
 | 控制台中文乱码 | Windows GBK 显示 | 日志文件 UTF-8 正常，非 bug |
 | GitHub 403 频发 | 匿名限流 60 次/h | `.env` 配 GITHUB_TOKEN |
-| 飞书 `19021 sign match fail` | **sign 未 URL 编码**（base64 含 +/=） | 已修：`quote(sign, safe='')`；勿误判为限流 |
 | demo 价格跨进程不同 | `hash()` 进程随机种子 | 已修：hashlib.md5 稳定哈希 |
+| 升级告警未走 HITL | severity 未同步到路由 | 已修：`_all_created_alerts` 用 `current_severity` 覆盖 |
+| 多条告警只通知最后一条 | `_last_created_alert` 只取最后一条 | 已修：`_all_created_alerts` 收集所有 |
+| Webhook 全失败后告警丢失 | 调度器无终端，console fallback 的 print 丢失 | 已修：notification_logs 表记录每次发送 |
 
 ---
 
@@ -425,7 +526,7 @@ $ python main.py --task "检查 SKU P1001 的价格，异常则告警" --check
 │
 ├─ LLM: Thought→ 确认异常，创建 critical 告警
 │   Action: create_alert(ecommerce:P1001, critical, "下跌38.42%", price_drop)
-│   Observation: {"alert_id": 5, "created": true}
+│   Observation: {"alert_id": 5, "created": true, "suppressed": false, "escalated": false}
 │
 ├─ LLM: Thought→ 生成报告
 │   Action: generate_report(summary=..., checks=[...], alerts=[...])
@@ -433,23 +534,42 @@ $ python main.py --task "检查 SKU P1001 的价格，异常则告警" --check
 │
 ├─ LLM: 结束 → content = 【检查报告】...
 │
-│ [路由] pending_alert.severity == critical → confirm 节点
+│ [_all_created_alerts 提取] pending_alerts = [{alert_id: 5, severity: "critical", ...}]
 │
-├─ interrupt() ──► run() 返回 pending
+│ [路由] any(severity == "critical") → confirm 节点
+│
+├─ interrupt(critical_alerts) ──► run() 返回 pending_alerts
 │
 │ [main.py CLI 确认]
 │
-├─ [HITL] Critical 告警待确认  product/detail 打印
-├─ 输入: approve
+├─ ============================================================
+│  [HITL] 1 条 Critical 告警待确认
+│    --- 告警 1 ---
+│    product: ecommerce:P1001
+│    detail : SKU P1001 当前价格 55.83，30 天基线 90.66，下跌 38.42%
+│    alert  : #5
+│  ============================================================
+│  输入: approve
 │
 │ [resume(True)]
 │
 ├─ confirm 节点: approval=approved
-├─ notify 节点: send_webhook_alert → 飞书/钉钉群收到推送
+├─ notify 节点: 遍历 pending_alerts
+│   └─ _notify(alert):
+│        构建富文本消息:
+│        🚨 竞品监控告警
+│        产品: ecommerce:P1001
+│        级别: critical
+│        详情: SKU P1001 当前价格 55.83，30 天基线 90.66，下跌 38.42%
+│        告警ID: #5
+│        时间: 2026-03-09 14:30:00
+│        └─ send_webhook_alert(message, format="rich") → 飞书/钉钉群收到推送
+│        └─ 写 notification_logs: channel=feishu, success=1
+│        └─ 写 notification_logs: channel=dingtalk, success=1
 │      └─ eval_runs 记 1 条成功
 └─ 输出最终报告
 ```
 
 ---
 
-*文档版本：2026-08-07，对应 commit `b72b2f4`（趋势预测）之后的工作区状态。*
+*文档版本：2026-03-09，对应通知系统升级（P0-P3）之后的工作区状态。*

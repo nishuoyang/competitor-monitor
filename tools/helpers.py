@@ -1,7 +1,6 @@
-"""Shared helpers for tool modules.
+"""工具模块的共享辅助函数。
 
-Tools access the database through :func:`get_db` so that a single
-connection is shared across the whole process.
+工具通过 :func:`get_db` 访问数据库，使整个进程共享同一个连接。
 """
 
 from __future__ import annotations

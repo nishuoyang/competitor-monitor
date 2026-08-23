@@ -1,8 +1,7 @@
-"""Product registry — which products the scheduler monitors and how.
+"""产品注册表 —— 记录调度器监控哪些产品、以何种方式监控。
 
-The registry decouples "what to monitor" (DB table) from "how the agent
-runs" (task message). The scheduler iterates the registry and builds a
-per-product check task instead of a fixed repo list.
+注册表把"监控什么"（数据库表）与"agent 如何运行"（任务消息）解耦。
+调度器遍历注册表，为每个产品构建巡检任务，而不是维护固定的仓库列表。
 """
 
 from __future__ import annotations

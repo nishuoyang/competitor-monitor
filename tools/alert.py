@@ -1,4 +1,4 @@
-"""Alert creation and deduplication tools."""
+"""告警创建与去重工具。"""
 
 from __future__ import annotations
 
@@ -36,12 +36,16 @@ def create_alert(
     dup = db.find_recent_alert(product_id, alert_type, window)
     if dup is not None:
         escalated = _escalate_if_repeated(db, dup, severity)
+        # When escalated, surface the ACTUAL current severity so the
+        # routing gate sees the real level (not the stale LLM-supplied one).
+        current_severity = "critical" if escalated else dup["severity"]
         return {
             "alert_id": dup["id"],
             "created": False,
             "suppressed": True,
             "existing_alert_id": dup["id"],
             "escalated": escalated,
+            "current_severity": current_severity,
             "reason": (
                 f"Duplicate alert suppressed: same product+type within "
                 f"last {window}h"

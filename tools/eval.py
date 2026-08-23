@@ -1,9 +1,8 @@
-"""Automated evaluation — Task Success Rate tracking.
+"""自动化评估 —— 任务成功率追踪。
 
-Each agent run is recorded in the eval_runs table with an objective
-success signal: did the run complete without error, and (when the task
-required an alert) was the alert actually created. The LLM never scores
-itself — the signals come from DB state and run metadata.
+每次 agent 运行都会以客观的成功信号记录到 eval_runs 表：
+运行是否无错误完成，以及（当任务需要告警时）告警是否真正创建。
+LLM 从不自评 —— 信号来自数据库状态和运行元数据。
 """
 
 from __future__ import annotations

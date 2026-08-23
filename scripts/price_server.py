@@ -1,18 +1,18 @@
-"""Minimal price endpoint server for the ecommerce_http source.
+"""ecommerce_http 数据源的最小价格端点服务。
 
-Contract (what the project expects):
+契约（项目所期望的接口）:
     GET /products/{sku}/price
     -> {"price": 123.45, "currency": "CNY"}
 
-Prices are read from a CSV file on every request, so updating the CSV
-changes prices immediately (no restart needed).
+每次请求都从 CSV 文件读取价格，因此更新 CSV 后价格立即生效
+（无需重启）。
 
-Usage:
-    python scripts/price_server.py                  # default port 8000
+用法:
+    python scripts/price_server.py                  # 默认端口 8000
     python scripts/price_server.py --port 9000
     python scripts/price_server.py --csv my_prices.csv
 
-CSV format (header row required):
+CSV 格式（必须有表头行）:
     sku,price,currency
     P1001,99.9,CNY
     P1002,12.5,USD

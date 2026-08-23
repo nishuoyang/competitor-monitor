@@ -1,18 +1,16 @@
-"""Agent core: langgraph-driven monitoring pipeline with Human-in-the-Loop.
+"""Agent 核心：基于 langgraph 的监控流水线，内置人类介入（HITL）机制。
 
-The LLM decides and orchestrates via OpenAI Function Calling; all precise
-logic (severity gating, approval routing) runs as deterministic graph
-nodes. The graph:
+LLM 通过 OpenAI Function Calling 做决策与编排；所有精确逻辑
+（severity 门控、审批路由）由确定性的图节点执行。图结构：
 
     fetch_analyze -> gate -> notify -> report
-                     ├─ critical -> confirm (HITL interrupt)
+                     ├─ critical -> confirm（HITL 中断）
                      │              ├─ approved -> notify -> report
-                     │              └─ rejected -> report (rejection recorded)
-                     └─ warning/info/none -> notify (if any) -> report
+                     │              └─ rejected -> report（记录拒绝）
+                     └─ warning/info/none -> notify（如有告警）-> report
 
-Key rule: the LLM never sends notifications inside its ReAct loop — it
-only creates alerts. The `notify` graph node delivers them, so the HITL
-gate genuinely controls whether anything is pushed.
+关键规则：LLM 在自己的 ReAct 循环里绝不发送通知——它只创建告警。
+通知由 `notify` 图节点发出，因此 HITL 门控真正掌控是否推送。
 """
 
 from __future__ import annotations
@@ -50,7 +48,7 @@ class AgentState(TypedDict, total=False):
 
     user_message: str
     messages: list[dict[str, Any]]  # OpenAI-style chat messages (full transcript)
-    pending_alert: dict[str, Any] | None  # alert awaiting human confirmation
+    pending_alerts: list[dict[str, Any]]  # all alerts from this run; critical ones pause for HITL
     approval: str | None  # "approved" | "rejected" from the HITL gate
     final_answer: str
 
@@ -67,8 +65,9 @@ _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "predict_trend": baseline_tools.predict_trend,
     "create_alert": alert_tools.create_alert,
     "check_duplicate_alert": alert_tools.check_duplicate_alert,
-    "send_console_alert": notifier_tools.send_console_alert,
-    "send_webhook_alert": notifier_tools.send_webhook_alert,
+    # send_console_alert / send_webhook_alert are NOT registered here.
+    # They are internal-only — called directly by _notify(), never exposed
+    # to the LLM via Function Calling (prevents HITL bypass).
     "generate_report": report_tools.generate_report,
     "eval_summary": eval_tools.eval_summary,
     "register_product": registry_tools.register_product,
@@ -78,13 +77,18 @@ _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
 
 
 def _build_tools() -> list[dict[str, Any]]:
-    """Merge tool specifications from all tool modules."""
+    """Merge tool specifications from all tool modules.
+
+    notifier_tools is intentionally excluded — notification tools must NOT
+    be visible to the LLM. The pipeline's notify node calls them directly
+    as Python functions, so the LLM can never bypass the HITL gate by
+    invoking send_webhook_alert on its own.
+    """
     specs: list[dict[str, Any]] = []
     for module in (
         collector_tools,
         baseline_tools,
         alert_tools,
-        notifier_tools,
         report_tools,
         eval_tools,
         registry_tools,
@@ -112,11 +116,12 @@ class ApprovalProvider:
     graph — implement the same ``confirm`` signature and pass it in.
     """
 
-    def confirm(self, alert: dict[str, Any]) -> str:
-        """Ask the human whether to send the alert.
+    def confirm(self, alerts: list[dict[str, Any]]) -> str:
+        """Ask the human whether to send the critical alerts.
 
         Args:
-            alert: pending alert dict (product_id, severity, detail, ...).
+            alerts: list of critical pending alert dicts (product_id,
+                severity, detail, alert_id, escalated, ...).
 
         Returns:
             "approved" or "rejected".
@@ -127,7 +132,7 @@ class ApprovalProvider:
 class _AutoApprove(ApprovalProvider):
     """Default provider: auto-approve (scheduler / non-interactive runs)."""
 
-    def confirm(self, alert: dict[str, Any]) -> str:
+    def confirm(self, alerts: list[dict[str, Any]]) -> str:
         return "approved"
 
 
@@ -206,27 +211,28 @@ class Agent:
     # --- routing ----------------------------------------------------------
 
     def _route_after_fetch(self, state: AgentState) -> str:
-        """Deterministic gate: only critical alerts pause for confirmation.
+        """Deterministic gate: pause for confirmation if ANY alert is critical.
 
-        pending_alert was set by the fetch_analyze node (it scans the
-        transcript for the last create_alert call). This routing function
-        only decides the branch — no state mutation here.
+        pending_alerts was populated by the fetch_analyze node from the
+        full transcript. If any alert's severity is critical (including
+        escalated ones), route to confirm; otherwise go straight to notify.
         """
-        alert = state.get("pending_alert")
-        if alert and alert.get("severity") == "critical":
+        alerts = state.get("pending_alerts", [])
+        if any(a.get("severity") == "critical" for a in alerts):
             return "confirm"
         return "notify"
 
     @staticmethod
-    def _last_created_alert(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
-        """Extract the last create_alert tool call from the transcript.
+    def _all_created_alerts(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Extract ALL create_alert tool calls from the transcript.
 
-        Merges the call args with the tool response, so the pending alert
-        carries the REAL alert_id from the DB (the LLM's args don't include
-        it). Also surfaces the response's suppressed/escalated flags.
+        Merges each call's args with its tool response, so every alert
+        carries the REAL alert_id from the DB and the correct severity
+        (escalated alerts get their DB-level severity, not the stale
+        LLM-supplied one).
         """
-        last_args: dict[str, Any] | None = None
-        last_result: dict[str, Any] | None = None
+        alerts: list[dict[str, Any]] = []
+        pending_args: dict[str, Any] | None = None
         for msg in messages:
             if msg.get("role") == "assistant":
                 for call in msg.get("tool_calls") or []:
@@ -236,24 +242,23 @@ class Agent:
                         except json.JSONDecodeError:
                             continue
                         if args:
-                            last_args = args
-            elif msg.get("role") == "tool" and last_args is not None:
-                # The tool result right after a create_alert call.
+                            pending_args = args
+            elif msg.get("role") == "tool" and pending_args is not None:
                 try:
                     result = json.loads(msg.get("content") or "{}")
                 except json.JSONDecodeError:
                     result = {}
                 if isinstance(result, dict) and "alert_id" in result:
-                    last_result = result
-
-        if last_args is None:
-            return None
-        alert = dict(last_args)
-        if last_result:
-            alert["alert_id"] = last_result.get("alert_id")
-            alert["suppressed"] = last_result.get("suppressed", False)
-            alert["escalated"] = last_result.get("escalated", False)
-        return alert
+                    alert = dict(pending_args)
+                    alert["alert_id"] = result.get("alert_id")
+                    alert["suppressed"] = result.get("suppressed", False)
+                    alert["escalated"] = result.get("escalated", False)
+                    # Sync severity when escalated in the DB
+                    if result.get("escalated") and "current_severity" in result:
+                        alert["severity"] = result["current_severity"]
+                    alerts.append(alert)
+                    pending_args = None
+        return alerts
 
     # --- nodes ------------------------------------------------------------
 
@@ -277,12 +282,12 @@ class Agent:
             tool_calls = message.tool_calls
 
             if not tool_calls:
-                # LLM finished; its final content is the report. Extract the
-                # last created alert so the routing gate can see it.
+                # LLM finished; its final content is the report. Collect ALL
+                # created alerts so the routing gate can check every one.
                 return {
                     "messages": messages,
                     "final_answer": message.content or "(agent returned empty answer)",
-                    "pending_alert": self._last_created_alert(messages),
+                    "pending_alerts": self._all_created_alerts(messages),
                 }
 
             messages.append(message.model_dump())
@@ -300,27 +305,39 @@ class Agent:
     def _node_confirm(self, state: AgentState) -> AgentState:
         """HITL gate: pause and ask the human (only reached for critical).
 
-        interrupt() suspends the graph; the resume value arrives as the
+        interrupt() suspends the graph with all critical alerts so the
+        human sees the full picture. The resume value arrives as the
         return of the next invoke with Command(resume=...).
         """
-        alert = state["pending_alert"]
-        decision = interrupt(alert)  # True (approved) / False (rejected)
+        alerts = state.get("pending_alerts", [])
+        critical = [a for a in alerts if a.get("severity") == "critical"]
+        decision = interrupt(critical)  # True (approved) / False (rejected)
         return {"approval": "approved" if decision else "rejected"}
 
     def _node_notify(self, state: AgentState) -> AgentState:
-        """Deliver the alert via webhook (or record a rejection)."""
-        alert = state.get("pending_alert")
-        if not alert:
+        """Deliver alerts via webhook (or record a rejection).
+
+        Suppressed non-escalated alerts are skipped (already notified).
+        Escalated alerts are always notified even when suppressed.
+        """
+        alerts = state.get("pending_alerts", [])
+        if not alerts:
             return {}
 
         if state.get("approval") == "rejected":
+            ids = ", ".join(f"#{a.get('alert_id', '?')}" for a in alerts)
             return {
                 "final_answer": (
-                    f"告警 {alert.get('product_id')} 已创建（id={alert.get('alert_id', '?')}），"
-                    f"但被人工拒绝发送通知。"
+                    f"告警 {ids} 已创建，但被人工拒绝发送通知。"
                 )
             }
-        self._notify(alert)
+
+        for alert in alerts:
+            # Skip suppressed alerts that were NOT escalated — already
+            # notified when the original alert was created.
+            if alert.get("suppressed") and not alert.get("escalated"):
+                continue
+            self._notify(alert)
         return {}
 
     def _node_report(self, state: AgentState) -> AgentState:
@@ -330,14 +347,54 @@ class Agent:
     # --- helpers ----------------------------------------------------------
 
     def _notify(self, alert: dict[str, Any]) -> None:
-        """Deliver the alert via the configured channels."""
-        message = (
-            f"[告警] {alert.get('product_id')} "
-            f"severity={alert.get('severity')} {alert.get('detail', '')}"
-        )
-        result = notifier_tools.send_webhook_alert(message)
+        """Deliver the alert via the configured channels.
+
+        Builds a structured message with alert_id, severity, detail, and
+        escalation flags. Logs every send attempt to the notification_logs
+        table for audit and troubleshooting.
+        """
+        from datetime import datetime
+
+        from tools.helpers import get_db
+
+        parts = [
+            "🚨 竞品监控告警",
+            f"产品: {alert.get('product_id', '未知')}",
+            f"级别: {alert.get('severity', '未知')}",
+            f"详情: {alert.get('detail', '')}",
+            f"告警ID: #{alert.get('alert_id', '?')}",
+        ]
+        if alert.get("escalated"):
+            parts.append("⚠️ [升级] 同类告警重复出现，已自动升级")
+        if alert.get("suppressed"):
+            parts.append("📋 此告警在去重窗口内已有记录")
+        parts.append(f"时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        message = "\n".join(parts)
+
+        result = notifier_tools.send_webhook_alert(message, format="rich")
+
+        # Log each channel's result to DB
+        db = get_db()
+        for r in result.get("results", []):
+            db.insert_notification_log(
+                alert_id=alert.get("alert_id"),
+                product_id=alert.get("product_id", ""),
+                channel=r.get("channel", "webhook"),
+                success=r.get("sent", False),
+                error=r.get("error"),
+                message=message[:500],
+            )
+
+        # Fallback to console if all webhook channels failed
         if not any(r.get("sent") for r in result.get("results", [])):
             notifier_tools.send_console_alert(message)
+            db.insert_notification_log(
+                alert_id=alert.get("alert_id"),
+                product_id=alert.get("product_id", ""),
+                channel="console",
+                success=True,
+                message=message[:500],
+            )
 
     def _dispatch(self, call: Any) -> str:
         """Execute one tool call; returns the serialized observation."""
@@ -366,7 +423,7 @@ class Agent:
 
     # --- public API -------------------------------------------------------
 
-    def run(self, user_message: str) -> tuple[str, dict[str, Any] | None]:
+    def run(self, user_message: str) -> tuple[str, list[dict[str, Any]]]:
         """Start (or resume) a pipeline run.
 
         Args:
@@ -374,8 +431,9 @@ class Agent:
                 again after a pause resumes the suspended run.
 
         Returns:
-            (final_answer, pending_alert) — pending_alert is set when the
-            run paused at the HITL gate awaiting human confirmation.
+            (final_answer, pending_alerts) — pending_alerts is the list of
+            critical alerts when the run paused at the HITL gate; empty
+            list when the run completed without pausing.
         """
         thread = self._thread_id(user_message)
         self._last_message = user_message
@@ -409,7 +467,8 @@ class Agent:
             self._record_eval(
                 task=user_message, success=True, latency_ms=latency_ms
             )
-        pending = result.get("pending_alert") if interrupted else None
+        alerts = result.get("pending_alerts", [])
+        pending = [a for a in alerts if a.get("severity") == "critical"] if interrupted else []
         return result.get("final_answer", ""), pending
 
     def resume(self, decision: bool) -> str:

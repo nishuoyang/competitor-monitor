@@ -1,4 +1,4 @@
-"""Shared pytest fixtures."""
+"""共享的 pytest fixture。"""
 
 from __future__ import annotations
 

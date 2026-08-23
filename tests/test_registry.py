@@ -1,4 +1,4 @@
-"""Registry tool tests: register/list/unregister, source validation."""
+"""注册表工具测试：注册/列表/注销、数据源校验。"""
 
 from __future__ import annotations
 

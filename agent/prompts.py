@@ -1,7 +1,7 @@
-"""System prompt for the competitor-monitor Agent.
+"""竞品监控 Agent 的系统提示词。
 
-The Agent role is "competitor monitoring analyst". It must decide and
-orchestrate; all precise computation is delegated to tools.
+Agent 的角色是"竞品监控分析师"。它负责决策与编排；
+所有精确计算都委托给工具完成。
 """
 
 SYSTEM_PROMPT = """\

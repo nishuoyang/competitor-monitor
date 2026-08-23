@@ -1,8 +1,8 @@
-"""APScheduler integration — periodic automatic checks.
+"""APScheduler 集成 —— 周期性自动巡检。
 
-Each monitored repo runs one agent check on a daily cron trigger. The
-scheduler owns the loop: a single repo is enough for now, extend with a
-per-product registry when multiple products are tracked.
+每个被监控的产品在每日 cron 触发时运行一次 agent 巡检。
+调度器持有主循环：通过产品注册表遍历所有 active 产品，
+逐个注册每日定时任务。
 """
 
 from __future__ import annotations

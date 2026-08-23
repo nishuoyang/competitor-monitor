@@ -1,11 +1,10 @@
-"""Baseline query and numeric comparison tools.
+"""基线查询与数值比较工具。
 
-The Agent may NOT do arithmetic: all comparisons are delegated to
-:func:`compare_metrics`, which implements exact, deterministic logic.
+Agent 不允许做算术运算：所有比较都委托给 :func:`compare_metrics`，
+它实现了精确、确定性的比较逻辑。
 
-Statistical anomaly detection (:func:`detect_outliers`) is an optional
-enhancement over the threshold rule — it flags points that deviate from
-the historical distribution shape, not just from the mean.
+统计异常检测（:func:`detect_outliers`）是阈值规则的可选增强——
+它标记偏离历史分布形状的点，而不仅是偏离均值的点。
 """
 
 from __future__ import annotations
