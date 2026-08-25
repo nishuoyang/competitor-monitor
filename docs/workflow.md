@@ -99,7 +99,7 @@ BlockingScheduler (主进程阻塞)
 创建 OpenAI client (base_url 支持 DeepSeek 等兼容端点)
   │
   ▼
-_build_tools() ──► 合并 6 个 tools 模块的 TOOL_SPECS ──► 15 个 LLM 可见工具
+_build_tools() ──► 合并 6 个 tools 模块的 TOOL_SPECS ──► 16 个 LLM 可见工具
   │                （collector/baseline/alert/report/eval/registry）
   │                ⚠️ notifier_tools 故意排除 —— LLM 看不到通知工具
   ▼
@@ -247,9 +247,9 @@ LLM 输出 tool_calls → _dispatch(call)
   └─ 结果作为 role=tool 消息回填 messages
 ```
 
-### 5.2 工具清单（15 个 LLM 可见 + 2 个仅内部）
+### 5.2 工具清单（16 个 LLM 可见 + 2 个仅内部）
 
-#### LLM 可见工具（15 个，注册在 `_build_tools()` + `_TOOL_FUNCTIONS`）
+#### LLM 可见工具（16 个，注册在 `_build_tools()` + `_TOOL_FUNCTIONS`）
 
 | 工具 | 模块 | 参数 | 返回要点 | 副作用 |
 | --- | --- | --- | --- | --- |
@@ -258,6 +258,7 @@ LLM 输出 tool_calls → _dispatch(call)
 | `collect_appstore_rating` | collector | app_id, store | value=评分 0-5，extras(rating_count, app_name) | 写 raw_data |
 | `get_baseline` | baseline | product_id, metric, days | baseline_value(均值)/data_points/values | 均值缓存进 baselines 表 |
 | `compare_metrics` | baseline | current, baseline, threshold=0.1, allow_upward | is_anomaly/direction/deviation_ratio/reason | 无（纯计算） |
+| `compare_version_change` | baseline | product_id, metric, days, current | change=upgrade/downgrade/same/first/unknown + previous/reason | 无（确定性版本比较，排除刚采集的当前值后与上一次观测比） |
 | `get_statistics` | baseline | product_id, metric, days | mean/median/stddev/min/max | 无 |
 | `detect_outliers` | baseline | product_id, metric, days, current, contamination=0.05 | fitted(需10+点)/history_outliers/current_is_outlier | 无（sklearn Isolation Forest） |
 | `predict_trend` | baseline | product_id, metric, days, horizon=7 | fitted(需3+点)/direction/slope_per_day/predicted_value/change_ratio | 无（线性回归） |

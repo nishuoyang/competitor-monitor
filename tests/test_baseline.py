@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from tools.baseline import (
     compare_metrics,
+    compare_version_change,
+    compare_versions,
     detect_outliers,
     get_baseline,
     get_statistics,
@@ -129,3 +131,62 @@ def test_predict_trend_too_few_points(tmp_db):
     r = predict_trend("p", "m", 30)
     assert r["fitted"] is False
     assert "3" in r["reason"]
+
+
+class TestCompareVersions:
+    def test_upgrade_downgrade_same(self):
+        assert compare_versions("v16.3.2", "v16.3.0")["change"] == "upgrade"
+        assert compare_versions("v16.3.0", "v16.3.2")["change"] == "downgrade"
+        assert compare_versions("v16.3.2", "v16.3.2")["change"] == "same"
+
+    def test_patch_minor_major(self):
+        assert compare_versions("v2.0.0", "v1.9.9")["change"] == "upgrade"
+        assert compare_versions("v1.10.0", "v1.9.9")["change"] == "upgrade"
+        assert compare_versions("v1.9.10", "v1.9.9")["change"] == "upgrade"
+
+    def test_messy_tag_formats(self):
+        assert compare_versions("langchain-core==1.6.0", "1.5.3")["change"] == "upgrade"
+        assert compare_versions("stable/5.1.x", "stable/5.0.x")["change"] == "upgrade"
+        assert compare_versions("dsh-v0.1.1-rc.2", "0.1.0")["change"] == "upgrade"
+
+    def test_prerelease_below_release(self):
+        assert compare_versions("v1.0.0", "v1.0.0-rc.1")["change"] == "upgrade"
+        assert compare_versions("v1.0.0-rc.2", "v1.0.0-rc.1")["change"] == "upgrade"
+        assert compare_versions("v1.0.0-rc.1", "v1.0.0-beta.1")["change"] == "upgrade"
+
+    def test_unparseable(self):
+        assert compare_versions("nightly", "stable")["change"] == "unknown"
+        assert compare_versions("nightly", "nightly")["change"] == "same"
+
+
+class TestCompareVersionChange:
+    def test_upgrade_detected(self, tmp_db):
+        # current value already stored by collect_latest_release (store=True)
+        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.0", "2026-08-09T09:00:00")
+        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.2", "2026-08-23T09:00:00")
+        r = compare_version_change("github:vercel/next.js", "latest_version", 30, "v16.3.2")
+        assert r["change"] == "upgrade"
+        assert r["previous"] == "v16.3.0"
+
+    def test_repeat_same_version_not_flagged(self, tmp_db):
+        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.0", "2026-08-09T09:00:00")
+        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.2", "2026-08-21T09:00:00")
+        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.2", "2026-08-23T09:00:00")
+        r = compare_version_change("github:vercel/next.js", "latest_version", 30, "v16.3.2")
+        assert r["change"] == "same"
+
+    def test_rollback_detected(self, tmp_db):
+        tmp_db.insert_raw("github:facebook/react", "latest_version", "v19.0.0", "2026-08-01T09:00:00")
+        tmp_db.insert_raw("github:facebook/react", "latest_version", "v18.3.1", "2026-08-23T09:00:00")
+        r = compare_version_change("github:facebook/react", "latest_version", 30, "v18.3.1")
+        assert r["change"] == "downgrade"
+
+    def test_first_observation(self, tmp_db):
+        tmp_db.insert_raw("github:foo/bar", "latest_version", "v1.0.0", "2026-08-23T09:00:00")
+        r = compare_version_change("github:foo/bar", "latest_version", 30, "v1.0.0")
+        assert r["change"] == "first"
+        assert r["previous"] is None
+
+    def test_no_data(self, tmp_db):
+        r = compare_version_change("github:nope/nope", "latest_version", 30, "v1.0.0")
+        assert r["change"] == "first"

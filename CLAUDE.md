@@ -41,7 +41,7 @@ collect_latest_release (GitHub API, tenacity 重试×3)
 - `_TOOL_FUNCTIONS` 分发表把工具名映射到实际函数（**kwargs 调用）
 - 工具函数的 docstring 应写清用途，作为 Function Calling 的 description
 - **⚠️ 通知工具（`notifier_tools`）故意不注册**：`_build_tools()` 里不包含 `notifier_tools`，`_TOOL_FUNCTIONS` 里也没有 `send_console_alert` / `send_webhook_alert`。这是**安全设计**——LLM 看不到通知工具就不可能绕过 HITL 门控自行发通知。通知由 `_notify()` 节点直接调用 Python 函数完成
-- 已注册 LLM 可见工具（15 个）：collect_*(3)、get_baseline/compare_metrics/get_statistics/detect_outliers/predict_trend、create_alert/check_duplicate_alert、generate_report、eval_summary、register_product/list_products/unregister_product
+- 已注册 LLM 可见工具（16 个）：collect_*(3)、get_baseline/compare_metrics/compare_version_change/get_statistics/detect_outliers/predict_trend、create_alert/check_duplicate_alert、generate_report、eval_summary、register_product/list_products/unregister_product
 - 仅内部工具（2 个）：send_console_alert、send_webhook_alert（由 `_notify()` 直接调用，不走 Function Calling）
 
 ### 新增数据源（策略模式，两处注册）
@@ -75,6 +75,8 @@ collect_latest_release (GitHub API, tenacity 重试×3)
 ### 关键约束
 
 - `compare_metrics` 是唯一数值比较入口，版本号等字符串指标由 LLM 目测判断（`get_baseline` 对非数值返回 baseline=None）
+- **基线语义（刻意保留）**：`get_baseline` 均值**包含本次刚采集的观测**（流程是采集先入库、再查基线），因此数值偏离会被轻微稀释——历史点少时明显（3 个点时真实 -40% 显示约 -33%），30 天数据积累后影响可忽略（真实 -40% 显示约 -39%）。这是被测过的既有行为（test_get_baseline_mean）。改动会波及核心比较语义、baselines 缓存、三源测试与文档，收益仅在冷启动期，故**不改**；版本字符串的同类问题已由 `compare_version_change`（与上一次观测比）单独解决，不受此影响
+- **GitHub release 告警规则**（prompt 规则 3）：采集后用 `compare_version_change`（`tools/baseline.py`，确定性版本比较，与上一次观测比）判定——upgrade → info 级告警（`alert_type="version_upgrade"`）；downgrade → critical（`version_drop`）；same/first → 不告警；unknown → LLM 目测。**注意 `get_baseline` 包含刚采集的当前值，无法检出升级**，GitHub release 巡检必须用 `compare_version_change`。info 级直通 notify，不走 HITL
 - 告警去重：`create_alert` 内部查 `alerts` 表同 product+type 在 `DEDUP_WINDOW_HOURS`（默认24h）内是否已有
 - 阶段2预留：`scheduler/job.py`（已实现，`--schedule` 启动每日巡检）、Jinja2 报告、Isolation Forest 均未实现
 

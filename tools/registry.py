@@ -129,4 +129,24 @@ TOOL_SPECS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "unregister_product",
+            "description": (
+                "Pause monitoring for a product (keeps its history in the "
+                "DB). Use when the task asks to stop tracking a competitor."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "product_id": {
+                        "type": "string",
+                        "description": "Product to stop monitoring, e.g. github:facebook/react",
+                    },
+                },
+                "required": ["product_id"],
+            },
+        },
+    },
 ]

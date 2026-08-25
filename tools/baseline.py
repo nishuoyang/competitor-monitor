@@ -9,6 +9,7 @@ Agent 不允许做算术运算：所有比较都委托给 :func:`compare_metrics
 
 from __future__ import annotations
 
+import re
 import statistics
 from typing import Any
 
@@ -123,6 +124,126 @@ def compare_metrics(
         "deviation_ratio": deviation,
         "threshold_used": threshold,
         "reason": reason,
+    }
+
+
+_PRERELEASE_RANK = {"a": 1, "alpha": 1, "b": 2, "beta": 2, "pre": 3, "preview": 3, "rc": 4}
+
+
+def _parse_version(value: Any) -> tuple[tuple[int, int, int], int, int] | None:
+    """Leniently parse a version string into a comparable tuple.
+
+    Returns ``(numeric_parts, prerelease_rank, prerelease_num)`` where
+    prerelease_rank=99 means a stable release (ranks above any prerelease).
+    Handles "v16.3.2", "1.6.0", "langchain-core==1.6.0", "stable/5.1.x",
+    "dsh-v0.1.1-rc.2", "2026.08.21". Returns None when no numeric version
+    can be extracted.
+    """
+    s = str(value).strip()
+    m = re.search(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", s)
+    if not m:
+        return None
+    nums = tuple(int(g) for g in m.groups() if g is not None)
+    nums = nums + (0,) * (3 - len(nums))  # pad: 1.0 == 1.0.0
+    rest = s[m.end():]
+    pm = re.search(r"[-_.]?(alpha|beta|pre|preview|rc|a|b)[-_.]?(\d+)?", rest)
+    if pm:
+        rank = _PRERELEASE_RANK.get(pm.group(1).lower(), 0)
+        num = int(pm.group(2)) if pm.group(2) else 0
+        return nums, rank, num
+    return nums, 99, 0  # stable release
+
+
+def compare_versions(current: str, previous: str) -> dict[str, Any]:
+    """Deterministically classify a version change (no LLM judgement).
+
+    Args:
+        current: the just-collected version string, e.g. "v16.3.2".
+        previous: the previously observed version string.
+
+    Returns:
+        {"change": "upgrade"|"downgrade"|"same"|"unknown",
+         "current", "previous", "reason"}. "unknown" when neither string
+         contains a parseable version and they differ (e.g. "nightly" vs
+         "stable") — the caller should then judge by inspection.
+    """
+    a = _parse_version(current)
+    b = _parse_version(previous)
+    if a is None or b is None:
+        change = "same" if str(current) == str(previous) else "unknown"
+    else:
+        change = "upgrade" if a > b else ("downgrade" if a < b else "same")
+    return {
+        "change": change,
+        "current": str(current),
+        "previous": str(previous),
+        "reason": (
+            f"current={current} previous={previous} -> {change.upper()}"
+            if change != "unknown"
+            else f"current={current} previous={previous} -> 无法解析版本号，需人工比对"
+        ),
+    }
+
+
+def compare_version_change(
+    product_id: str, metric: str, days: int, current: str
+) -> dict[str, Any]:
+    """Detect the GitHub release version change vs the PREVIOUS observation.
+
+    get_baseline includes the current value (it is stored on collect), so
+    comparing current against it always looks "unchanged". This tool instead
+    compares against the last historical observation whose value differs
+    from `current` — the true "previous version".
+
+    Args:
+        product_id: product identifier, e.g. "github:vercel/next.js".
+        metric: metric name, e.g. "latest_version".
+        days: lookback window in days.
+        current: the just-collected version string, e.g. "v16.3.2".
+
+    Returns:
+        {"product_id", "metric", "window_days", "current", "previous",
+         "change", "data_points", "reason"} where change is
+         "upgrade" | "downgrade" | "same" | "first" | "unknown".
+         "first" = no previous observation (first check or version unchanged
+         since the first check) — not an alert case.
+    """
+    db = helpers.get_db()
+    rows = db.query_raw(product_id, metric, days)
+    current_s = str(current)
+
+    # The agent always collects with store=True, so the current observation
+    # is the LAST row. The previous observation is the row before it.
+    # If the last row differs from current (collect failed / store=False),
+    # the last row itself IS the previous observation.
+    if rows and str(rows[-1]["value"]) == current_s:
+        prev_rows = rows[:-1]
+    else:
+        prev_rows = rows
+    previous = str(prev_rows[-1]["value"]) if prev_rows else None
+
+    if previous is None:
+        return {
+            "product_id": product_id,
+            "metric": metric,
+            "window_days": days,
+            "current": current_s,
+            "previous": None,
+            "change": "first",
+            "data_points": len(rows),
+            "reason": "无历史前值（首次观测或版本与此前一致），不触发版本告警",
+        }
+
+    comp = compare_versions(current_s, previous)
+    return {
+        "product_id": product_id,
+        "metric": metric,
+        "window_days": days,
+        "current": current_s,
+        "previous": previous,
+        "change": comp["change"],
+        "data_points": len(rows),
+        "reason": comp["reason"],
     }
 
 
@@ -460,6 +581,44 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     },
                 },
                 "required": ["current", "baseline"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "compare_version_change",
+            "description": (
+                "Deterministic version-change detection for GitHub release "
+                "checks: compares the current version string against the "
+                "PREVIOUS observation (get_baseline includes the current "
+                "value, so it cannot detect an upgrade). Returns change: "
+                "upgrade | downgrade | same | first | unknown. Mapping: "
+                "upgrade -> info alert (version_upgrade), downgrade -> "
+                "critical (version_drop), same/first -> no alert, unknown -> "
+                "judge the two strings by inspection."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "product_id": {
+                        "type": "string",
+                        "description": "Product identifier, e.g. github:vercel/next.js",
+                    },
+                    "metric": {
+                        "type": "string",
+                        "description": "Metric name, e.g. latest_version",
+                    },
+                    "days": {
+                        "type": "integer",
+                        "description": "Lookback window in days",
+                    },
+                    "current": {
+                        "type": "string",
+                        "description": "The just-collected version string, e.g. v16.3.2",
+                    },
+                },
+                "required": ["product_id", "metric", "days", "current"],
             },
         },
     },

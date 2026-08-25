@@ -60,6 +60,7 @@ _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "collect_appstore_rating": collector_tools.collect_appstore_rating,
     "get_baseline": baseline_tools.get_baseline,
     "compare_metrics": baseline_tools.compare_metrics,
+    "compare_version_change": baseline_tools.compare_version_change,
     "get_statistics": baseline_tools.get_statistics,
     "detect_outliers": baseline_tools.detect_outliers,
     "predict_trend": baseline_tools.predict_trend,

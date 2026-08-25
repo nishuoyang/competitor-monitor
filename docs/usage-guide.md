@@ -267,7 +267,26 @@ python -c "from tools.eval import eval_summary; print(eval_summary(7))"
 | metric | `latest_version` | `price` | `rating` |
 | 手动一次 | `--repo owner/repo --check` | `--task "检查 SKU xxx..."` | `--task "检查 App id..."` |
 | 注册定时 | `--register "github:o/r" github latest_version --product-args '{"owner": "o", "repo": "r"}'` | `--register "ecommerce:S" ecommerce_demo price` | `--register "appstore:ID" appstore rating --product-args '{"app_id": "ID"}'` |
-| 判异常方式 | 版本回退/异常发版 | 价格偏离基线 10% | 评分偏离基线 |
+| 判异常方式 | 升级→info / 回退→critical（`compare_version_change` 确定性判定） | 价格偏离基线 10% | 评分偏离基线 |
+
+---
+
+## 8. 场景模拟演示脚本
+
+`scripts/demo/` 提供离线、确定性、不依赖 LLM / 网络 / webhook 的演示脚本，
+覆盖三种数据源的各种情况（版本升级/回退、价格暴涨/暴跌、评分稳定/暴跌，
+以及去重、告警升级、HITL 门控、通知等完整流水线）：
+
+```bash
+python scripts/demo/demo_github_release.py   # GitHub Release 8 种场景
+python scripts/demo/demo_price.py            # 电商价格 7 种场景
+python scripts/demo/demo_appstore.py         # App Store 评分 5 种场景
+python scripts/demo/demo_agent_pipeline.py   # 完整流水线 4 种场景（脚本化 LLM 驱动真实图）
+```
+
+每次运行重置独立的 `data/demo.db`，不触碰真实 `data/monitor.db`；
+通知走控制台，流水线演示会临时屏蔽 webhook URL，不会往真实群发消息。
+详见 `scripts/demo/README.md`。
 
 ---
 
