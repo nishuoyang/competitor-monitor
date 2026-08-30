@@ -72,6 +72,11 @@ def parse_args() -> argparse.Namespace:
         metavar="SECONDS",
         help="How long to wait for human approval of a critical alert before auto-rejecting (default 120s, 0 = wait forever)",
     )
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="Start the web console: FastAPI UI + scheduler + HITL queue (localhost only)",
+    )
     return parser.parse_args()
 
 
@@ -114,6 +119,28 @@ def main() -> int:
                 f"{p['product_id']}  source={p['source']} metric={p['metric']} args={p['args']}"
             )
         print(f"{r['count']} product(s)")
+        return 0
+
+    if args.serve:
+        import logging
+
+        import uvicorn
+
+        if not config.OPENAI_API_KEY:
+            print(
+                "OPENAI_API_KEY is not set. Copy .env.example to .env and fill it in.",
+                file=sys.stderr,
+            )
+            return 1
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        )
+        from webapp.app import create_app
+
+        app = create_app()
+        print(f"Web console: http://{config.WEB_HOST}:{config.WEB_PORT}  (Ctrl+C to stop)")
+        uvicorn.run(app, host=config.WEB_HOST, port=config.WEB_PORT)
         return 0
 
     if args.schedule:

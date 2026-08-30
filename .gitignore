@@ -33,3 +33,6 @@ Thumbs.db
 
 # Claude Code local settings (project memory, worktrees)
 .claude/
+
+# Brainstorm visual companion prototypes
+.superpowers/

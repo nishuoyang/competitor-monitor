@@ -16,6 +16,16 @@ from agent.core import Agent, AgentError
 logger = logging.getLogger(__name__)
 
 
+def build_check_task(product: dict) -> str:
+    """从注册表行构造巡检任务消息（CLI 与 Web 共用）。"""
+    pid = product["product_id"]
+    return (
+        f"对注册产品 {pid} 执行例行巡检：用 {product['source']} 源采集 "
+        f"{product['metric']} 指标，与 30 天基线对比，异常则告警。"
+        f"采集参数: {product.get('args') or {}}"
+    )
+
+
 def run_daily_check(product: dict) -> None:
     """Run one agent check for a registered product.
 
@@ -32,11 +42,7 @@ def run_daily_check(product: dict) -> None:
         # provider so a critical alert never blocks the loop waiting on a
         # human (the alert is still created and notified).
         agent = Agent()
-        task = (
-            f"对注册产品 {pid} 执行例行巡检：用 {product['source']} 源采集 "
-            f"{product['metric']} 指标，与 30 天基线对比，异常则告警。"
-            f"采集参数: {product.get('args') or {}}"
-        )
+        task = build_check_task(product)
         answer, _pending = agent.run(task)
         logger.info("Scheduled check done: %s\n%s", pid, answer)
         return answer

@@ -35,6 +35,14 @@ collect_latest_release (GitHub API, tenacity 重试×3)
   → Webhook 全失败时 fallback 到 send_console_alert + 记录 console 日志
 ```
 
+Web 管理台（webapp/，python main.py --serve）：
+  UI 触发（手动/调度） → TaskRunner 线程池（每次巡检新建独立 Agent 实例，
+  避开 resume() 绑定 _last_message 的互踩） → critical 中断登记 PendingRegistry
+  （内存 + 超时 30min 自动 reject） → /api/hitl/pending 轮询 → approve/reject
+  调 agent.resume() → notify 推送。含 product_id 的端点一律用 query 参数
+  （uvicorn 会把 %2F 预解码为 /，路径参数不可靠）。调度器在 web 进程内为
+  BackgroundScheduler（CLI --schedule 为 BlockingScheduler，行为不变）。
+
 ### 工具注册机制（新增工具必须同时改两处，通知工具例外）
 
 - `agent/core.py` 里 `_build_tools()` 合并各 tools 模块导出的 `TOOL_SPECS`（OpenAI 格式函数定义）成 OpenAI `tools` 参数

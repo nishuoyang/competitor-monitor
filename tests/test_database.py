@@ -66,3 +66,32 @@ def test_eval_aggregation(tmp_db):
     assert s["success_rate"] == 0.75
     assert s["avg_latency_ms"] == 1000
     assert s["max_latency_ms"] == 1000
+
+
+def test_query_alerts_filters(tmp_db):
+    tmp_db.insert_alert("ecommerce:P1", "price_drop", "critical", "跌 38%")
+    tmp_db.insert_alert("ecommerce:P1", "price_drop", "info", "小跌")
+    tmp_db.insert_alert("github:react", "version_upgrade", "info", "v20")
+    all_rows = tmp_db.query_alerts(days=7)
+    assert len(all_rows) == 3
+    crit = tmp_db.query_alerts(days=7, severity="critical")
+    assert len(crit) == 1 and crit[0]["severity"] == "critical"
+    pid = tmp_db.query_alerts(days=7, product_id="github:react")
+    assert len(pid) == 1 and pid[0]["product_id"] == "github:react"
+
+
+def test_query_notifications_and_for_alert(tmp_db):
+    alert_id = tmp_db.insert_alert("ecommerce:P1", "price_drop", "critical", "d")
+    tmp_db.insert_notification_log(alert_id, "ecommerce:P1", "feishu", True, message="m1")
+    rows = tmp_db.query_notifications(days=7)
+    assert len(rows) == 1 and rows[0]["channel"] == "feishu"
+    for_alert = tmp_db.query_notifications_for_alert(alert_id)
+    assert len(for_alert) == 1 and for_alert[0]["success"] == 1
+
+
+def test_query_alerts_attaches_notifications(tmp_db):
+    alert_id = tmp_db.insert_alert("ecommerce:P1", "price_drop", "critical", "d")
+    tmp_db.insert_notification_log(alert_id, "ecommerce:P1", "console", True, message="m")
+    rows = tmp_db.query_alerts(days=7)
+    assert "notifications" in rows[0]
+    assert rows[0]["notifications"][0]["channel"] == "console"

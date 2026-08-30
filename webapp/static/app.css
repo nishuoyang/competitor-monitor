@@ -1,0 +1,43 @@
+:root {
+  --bg: #f1f5f9; --panel: #fff; --sidebar: #1e293b; --text: #0f172a;
+  --muted: #64748b; --accent: #2563eb; --danger: #dc2626; --warn: #f59e0b; --ok: #16a34a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); }
+.layout { display: flex; min-height: 100vh; }
+.sidebar { width: 200px; background: var(--sidebar); color: #cbd5e1; padding: 16px 12px; flex-shrink: 0; }
+.brand { font-weight: 700; color: #fff; font-size: 15px; margin-bottom: 18px; }
+.sidebar a { display: block; padding: 8px 10px; border-radius: 6px; color: #cbd5e1; text-decoration: none; margin-bottom: 2px; }
+.sidebar a:hover { background: #334155; }
+.sidebar a.active { background: var(--accent); color: #fff; }
+.hitl-badge { margin-top: 16px; background: #b45309; color: #fff; border-radius: 6px; padding: 6px 10px; font-size: 12px; }
+.content { flex: 1; padding: 20px 24px; min-width: 0; }
+.page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+h1 { font-size: 20px; margin: 0; }
+.btn { border: 1px solid #cbd5e1; background: #fff; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.kpi { background: var(--panel); border-radius: 8px; padding: 12px 16px; }
+.kpi span { color: var(--muted); font-size: 12px; }
+.kpi b { display: block; font-size: 22px; margin-top: 4px; }
+.banner { background: #fef3c7; border: 1px solid var(--warn); border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; font-size: 13px; color: #78350f; }
+.banner .pending-item { margin: 4px 0; }
+.panel { background: var(--panel); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
+.panel h2 { font-size: 14px; margin: 0 0 10px; }
+.table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.table th, .table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
+.table th { color: var(--muted); font-weight: 600; font-size: 12px; }
+.badge { padding: 2px 8px; border-radius: 10px; font-size: 12px; }
+.badge.critical { background: #fee2e2; color: var(--danger); }
+.badge.warning { background: #fef3c7; color: #b45309; }
+.badge.info { background: #e0f2fe; color: #0369a1; }
+.badge.ok { background: #dcfce7; color: var(--ok); }
+.badge.err { background: #fecaca; color: var(--danger); }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)) auto; gap: 8px; align-items: end; margin-bottom: 8px; }
+input[type=text], select { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; width: 100%; }
+.muted { color: var(--muted); font-size: 12px; }
+.detail-row td { background: #f8fafc; }
+.pending-item button { margin-left: 6px; }

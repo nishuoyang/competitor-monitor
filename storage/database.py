@@ -199,6 +199,47 @@ class Database:
         )
         return rows[0] if rows else None
 
+    def query_alerts(
+        self,
+        days: int = 7,
+        severity: str | None = None,
+        product_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Alerts within the window (optional filters), newest first.
+
+        Each row carries "notifications": list of {channel, success, error,
+        sent_at} for that alert (may be empty).
+        """
+        sql = "SELECT * FROM alerts WHERE created_at >= ?"
+        params: list[Any] = [_iso_days_ago(days)]
+        if severity:
+            sql += " AND severity = ?"
+            params.append(severity)
+        if product_id:
+            sql += " AND product_id = ?"
+            params.append(product_id)
+        sql += " ORDER BY created_at DESC LIMIT 200"
+        rows = self.execute(sql, tuple(params))
+        for r in rows:
+            r["notifications"] = self.query_notifications_for_alert(r["id"])
+        return rows
+
+    def query_notifications(self, days: int = 7, limit: int = 200) -> list[dict[str, Any]]:
+        """Notification log rows within the window, newest first."""
+        return self.execute(
+            "SELECT * FROM notification_logs WHERE sent_at >= ? "
+            "ORDER BY sent_at DESC LIMIT ?",
+            (_iso_days_ago(days), limit),
+        )
+
+    def query_notifications_for_alert(self, alert_id: int) -> list[dict[str, Any]]:
+        """Notification attempts for one alert, newest first."""
+        return self.execute(
+            "SELECT channel, success, error, sent_at FROM notification_logs "
+            "WHERE alert_id = ? ORDER BY sent_at DESC",
+            (alert_id,),
+        )
+
     # --- eval_runs ---
 
     def insert_eval_run(

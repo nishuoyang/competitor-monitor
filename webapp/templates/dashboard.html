@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>概览</h1>
+  <button class="btn primary" id="btn-check-all">⚡ 立即巡检全部</button>
+</div>
+<div class="kpi-row">
+  <div class="kpi"><span>活跃产品</span><b id="kpi-products">-</b></div>
+  <div class="kpi"><span>今日告警</span><b id="kpi-alerts">-</b></div>
+  <div class="kpi"><span>待确认</span><b id="kpi-pending">-</b></div>
+  <div class="kpi"><span>通知成功率 7d</span><b id="kpi-notify">-</b></div>
+</div>
+<div id="pending-banner" class="banner" hidden></div>
+<div id="chart-overview" class="panel" style="height:320px"></div>
+<div class="panel">
+  <h2>最近告警</h2>
+  <table class="table">
+    <thead><tr><th>时间</th><th>产品</th><th>类型</th><th>级别</th><th>详情</th></tr></thead>
+    <tbody id="recent-alerts"></tbody>
+  </table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/vendor/echarts.min.js"></script>
+<script src="/static/dashboard.js"></script>
+{% endblock %}

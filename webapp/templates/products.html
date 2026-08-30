@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>产品 <span class="muted" id="product-count"></span></h1>
+  <button class="btn primary" id="btn-new-product">＋ 注册产品</button>
+</div>
+<div id="register-form" class="panel" hidden>
+  <div class="form-grid">
+    <input id="reg-id" type="text" placeholder="product_id（如 github:facebook/react）">
+    <select id="reg-source">
+      <option value="github">github</option>
+      <option value="ecommerce_demo">ecommerce_demo</option>
+      <option value="ecommerce_http">ecommerce_http</option>
+      <option value="appstore">appstore</option>
+    </select>
+    <input id="reg-metric" type="text" placeholder="metric（如 latest_version/price/rating）">
+    <input id="reg-args" type="text" placeholder="args JSON（可选）">
+    <button class="btn primary" id="btn-save-product">保存</button>
+  </div>
+  <p class="muted" id="reg-error" style="color:#dc2626"></p>
+</div>
+<div class="panel">
+  <table class="table">
+    <thead><tr><th>产品</th><th>源</th><th>指标</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody id="products-tbody"></tbody>
+  </table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/products.js"></script>
+{% endblock %}

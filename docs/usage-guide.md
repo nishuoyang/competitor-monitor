@@ -209,7 +209,33 @@ python main.py --register "github:facebook/react" github latest_version --produc
 
 ---
 
-## 5. 看结果（告警、报告、质量）
+## 5. Web 管理台（浏览器操作，可选）
+
+不想敲命令行？`--serve` 给你一个本机网页控制台：
+
+```bash
+python main.py --serve
+```
+
+打开浏览器访问 http://127.0.0.1:8000，四个页面：
+
+| 页面 | 能做什么 |
+| --- | --- |
+| 📊 概览 | 活跃产品数 / 今日告警 / 待确认数 / 通知成功率；「⚡ 立即巡检全部」按钮；最近告警 |
+| 📦 产品 | 注册 / 暂停 / 恢复产品；单产品「⚡ 巡检」；点「详情」看 30 天指标曲线（含基线虚线） |
+| 🔔 告警 | 筛选（级别/时间/产品）；**待确认区**：critical 告警点 approve（推送飞书/钉钉）或 reject |
+| 📮 通知 | 7 天发送成功率、按通道统计、每条发送记录（失败原因可见） |
+
+要点：
+
+- **临界确认（HITL）在网页完成**：手动或定时巡检遇到 critical 告警会暂停，网页「待确认」区出现，等你 approve / reject；超时未处理**自动 reject**（默认 30 分钟，`.env` 配 `HITL_TIMEOUT_MINUTES` 可调）
+- **仅本机访问**：默认绑定 127.0.0.1（`WEB_HOST` / `WEB_PORT` 可调端口）；没有登录鉴权，不要绑定 0.0.0.0
+- 网页里触发巡检后，运行结果看「告警」页和「通知」页；也可查 `data/monitor.db`
+- `--serve` 自带每日定时巡检（与 `--schedule` 同配置，详情见第 4 节），CLI 原有用法不受影响
+
+---
+
+## 6. 看结果（告警、报告、质量）
 
 ### 5.1 告警推送
 
@@ -245,7 +271,7 @@ python -c "from tools.eval import eval_summary; print(eval_summary(7))"
 
 ---
 
-## 6. 萌新常见问题速查
+## 7. 萌新常见问题速查
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
@@ -258,7 +284,7 @@ python -c "from tools.eval import eval_summary; print(eval_summary(7))"
 
 ---
 
-## 7. 三源对比速查表
+## 8. 三源对比速查表
 
 | | GitHub Release | 电商价格 | App Store 评分 |
 | --- | --- | --- | --- |
@@ -271,7 +297,7 @@ python -c "from tools.eval import eval_summary; print(eval_summary(7))"
 
 ---
 
-## 8. 场景模拟演示脚本
+## 9. 场景模拟演示脚本
 
 `scripts/demo/` 提供离线、确定性、不依赖 LLM / 网络 / webhook 的演示脚本，
 覆盖三种数据源的各种情况（版本升级/回退、价格暴涨/暴跌、评分稳定/暴跌，

@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head"><h1>通知</h1></div>
+<div class="kpi-row">
+  <div class="kpi"><span>成功率 7d</span><b id="notify-rate">-</b></div>
+  <div class="kpi"><span>发送 / 失败</span><b id="notify-count">-</b></div>
+  <div class="kpi"><span>按通道</span><b id="notify-channels">-</b></div>
+</div>
+<div class="panel">
+  <table class="table">
+    <thead><tr><th>时间</th><th>产品</th><th>通道</th><th>结果</th><th>消息</th></tr></thead>
+    <tbody id="notifications-tbody"></tbody>
+  </table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/notifications.js"></script>
+{% endblock %}

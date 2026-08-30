@@ -127,6 +127,9 @@ python main.py --unregister "github:facebook/react"
 # 启动每日巡检（遍历所有 active 产品，Ctrl+C 停止）
 python main.py --schedule
 python main.py --schedule --schedule-now   # 启动先跑一轮
+
+# Web 管理台（本地 127.0.0.1:8000）：看板/产品/告警/通知 + 浏览器内 HITL 确认
+python main.py --serve
 ```
 
 **配置**（`.env`）：`OPENAI_API_KEY` 必填；`GITHUB_TOKEN` 建议（匿名 60 次/h）；`FLYBOOK_WEBHOOK_URL/SECRET`、`DINGTALK_WEBHOOK_URL/SECRET` 可选；`THRESHOLD_RATIO` 默认 0.1；`SCHEDULE_HOUR/MINUTE` 定时时间。
@@ -169,7 +172,8 @@ python -m pytest -m network   # +2 项真实 API（GitHub / iTunes）
 
 ```
 competitor-monitor/
-├── main.py                  # 入口：手动 / 定时
+├── main.py                  # 入口：手动 / 定时 / Web
+├── webapp/                  # Web 管理台（FastAPI 页面 + /api JSON + HITL 队列）
 ├── config.py                # 集中配置（环境变量 + 默认值）
 ├── agent/                   # langgraph 图 + prompt
 │   ├── core.py              # Agent 类、HITL 门控、图节点、工具注册
