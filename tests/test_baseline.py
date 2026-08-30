@@ -83,10 +83,15 @@ def test_detect_outliers_too_few_points(tmp_db):
 
 
 def test_detect_outliers_spot_spike(tmp_db):
-    # 15 stable points + 1 spike far away
+    from datetime import datetime, timedelta
+
+    # 15 stable points + 1 spike far away, all within the 30-day window
+    base = datetime.now() - timedelta(days=20)
     for i in range(15):
-        tmp_db.insert_raw("p", "price", 100.0 + (i % 3), f"2026-07-{20+i:02d}T09:00:00")
-    tmp_db.insert_raw("p", "price", 200.0, "2026-08-07T09:00:00")
+        ts = (base + timedelta(days=i)).isoformat(timespec="seconds")
+        tmp_db.insert_raw("p", "price", 100.0 + (i % 3), ts)
+    spike = (datetime.now() - timedelta(days=2)).isoformat(timespec="seconds")
+    tmp_db.insert_raw("p", "price", 200.0, spike)
 
     r = detect_outliers("p", "price", 30)
     assert r["fitted"] is True
@@ -102,7 +107,7 @@ def test_detect_outliers_spot_spike(tmp_db):
 def test_predict_trend_down(tmp_db):
     from datetime import datetime, timedelta
 
-    base = datetime(2026, 7, 20)
+    base = datetime.now() - timedelta(days=15)
     for i in range(15):
         tmp_db.insert_raw("p", "price", 100 - i * 2.5,
                           (base + timedelta(days=i)).isoformat(timespec="seconds"))
