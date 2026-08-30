@@ -44,3 +44,9 @@ SCHEDULE_HOUR: int = int(os.getenv("SCHEDULE_HOUR", "9"))
 SCHEDULE_MINUTE: int = int(os.getenv("SCHEDULE_MINUTE", "0"))
 # Run one check per repo immediately when the scheduler starts.
 SCHEDULE_RUN_ON_START: bool = os.getenv("SCHEDULE_RUN_ON_START", "0") == "1"
+
+# --- Web console ---
+WEB_HOST: str = os.getenv("WEB_HOST", "127.0.0.1")
+WEB_PORT: int = int(os.getenv("WEB_PORT", "8000"))
+# Critical alerts awaiting human confirmation auto-reject after this many minutes.
+HITL_TIMEOUT_MINUTES: int = int(os.getenv("HITL_TIMEOUT_MINUTES", "30"))
