@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field
 from scheduler.job import build_check_task
 from tools import registry as registry_tools
 from tools.helpers import get_db
+from webapp.schedule_store import load_schedule_settings, save_schedule_settings
+from webapp.scheduler_web import apply_web_schedule
 
 router = APIRouter(prefix="/api")
 
@@ -60,6 +62,41 @@ def overview(request: Request):
         "recent_alerts": recent,
         "running": _runner(request).running,
     }
+
+
+# --- scheduler settings ---
+
+class ScheduleUpdate(BaseModel):
+    interval_minutes: int = Field(0, ge=0)
+    start_now: bool = False
+    start_at: str | None = None
+
+
+@router.get("/schedule")
+def schedule_settings_get(request: Request):
+    settings = load_schedule_settings()
+    settings["scheduler_active"] = request.app.state.scheduler is not None
+    return settings
+
+
+@router.post("/schedule")
+def schedule_settings_update(body: ScheduleUpdate, request: Request):
+    try:
+        settings = save_schedule_settings(
+            body.interval_minutes,
+            body.start_now,
+            body.start_at,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    scheduler = request.app.state.scheduler
+    rescheduled = False
+    if scheduler is not None:
+        apply_web_schedule(scheduler, _runner(request), settings)
+        rescheduled = True
+    settings["scheduler_active"] = rescheduled
+    return settings
 
 
 # --- products ---

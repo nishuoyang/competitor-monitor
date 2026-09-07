@@ -40,7 +40,7 @@ main.py 解析参数 ──► 构造 Agent ──► graph.invoke()
 | --- | --- | --- |
 | `python main.py --repo "facebook/react" --check` | 手动巡检 | 构造任务消息 → 跑完整图 |
 | `python main.py --task "..."` | 自由任务 | 原样作为用户消息 → 跑完整图 |
-| `python main.py --schedule` | 定时巡检 | 遍历**产品注册表**（active 产品）→ 每产品注册 APScheduler cron 任务 → 按点触发 |
+| `python main.py --schedule` | 定时巡检 | 遍历**产品注册表**（active 产品）→ 每产品注册 APScheduler 任务（默认每日 cron，可配置分钟间隔）→ 按点触发 |
 
 ### 1.2 参数解析（main.py `parse_args`）
 
@@ -53,6 +53,9 @@ main.py 解析参数 ──► 构造 Agent ──► graph.invoke()
 --list-products            列出注册产品（含 paused）
 --schedule                 定时模式（无参，遍历注册表 active 产品）
 --schedule-now             启动时立即先跑一轮
+--interval-minutes N       改为每 N 分钟巡检（60=1小时，1440=1天；默认读 .env）
+--start-now                interval 锚点取启动分钟（默认按 SCHEDULE_HOUR:MINUTE）
+--start-at HH:MM           覆盖固定时间锚点（每日 cron 或 interval 通用）
 --approval-timeout N       HITL 确认超时（秒，0=无限等，默认 120）
 ```
 
@@ -76,7 +79,9 @@ main.py 解析参数 ──► 构造 Agent ──► graph.invoke()
 BlockingScheduler (主进程阻塞)
   ├─ register_jobs: 遍历 get_db().list_products(active_only=True)
   │    └─ 无 active 产品 → ValueError 提示先 --register
-  │    └─ 每产品一个 cron 任务（SCHEDULE_HOUR:SCHEDULE_MINUTE，默认 09:00）
+  │    └─ 每产品一个 APScheduler 任务：
+  │         SCHEDULE_INTERVAL_MINUTES=0 → CronTrigger(SCHEDULE_HOUR:SCHEDULE_MINUTE)
+  │         SCHEDULE_INTERVAL_MINUTES=N → IntervalTrigger(minutes=N)，起点按分钟对齐
   │         job id: "daily-check-{product_id 转义}"
   └─ run_daily_check(product):
         Agent()  ← 默认 auto-approve（定时任务不等人类）

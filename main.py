@@ -3,7 +3,7 @@
 用法:
     python main.py --repo "facebook/react" --check     # 手动巡检
     python main.py --task "..."                        # 自由任务
-    python main.py --schedule "facebook/react"         # 阶段2: 每日定时调度
+    python main.py --schedule [--interval-minutes 10]  # 定时调度（每日/分钟间隔）
 """
 
 from __future__ import annotations
@@ -58,12 +58,33 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--schedule",
         action="store_true",
-        help="Start the daily APScheduler loop for all active registered products",
+        help="Start the APScheduler loop for all active registered products",
     )
     parser.add_argument(
         "--schedule-now",
         action="store_true",
-        help="Run one check per product immediately after the scheduler starts (in addition to the daily cron)",
+        help="Run one check per product immediately after the scheduler starts (in addition to the scheduled loop)",
+    )
+    parser.add_argument(
+        "--interval-minutes",
+        type=int,
+        default=None,
+        metavar="MINUTES",
+        help=(
+            "Check every N minutes instead of the daily cron "
+            "(10 = 10 min, 60 = 1 h, 1440 = 1 d; default reads "
+            "SCHEDULE_INTERVAL_MINUTES, 0 keeps the daily cron)"
+        ),
+    )
+    parser.add_argument(
+        "--start-now",
+        action="store_true",
+        help="Anchor interval checks at the scheduler start minute",
+    )
+    parser.add_argument(
+        "--start-at",
+        metavar="HH:MM",
+        help="Override the fixed clock time used as the daily/interval anchor",
     )
     parser.add_argument(
         "--approval-timeout",
@@ -167,8 +188,34 @@ def main() -> int:
 
         products = get_db().list_products(active_only=True)
         scheduler = BlockingScheduler()
+        interval_minutes = (
+            args.interval_minutes
+            if args.interval_minutes is not None
+            else config.SCHEDULE_INTERVAL_MINUTES
+        )
+        start_now = bool(args.start_now or config.SCHEDULE_START_NOW)
+        if args.start_now and not interval_minutes:
+            print(
+                "--start-now requires a positive --interval-minutes or "
+                "SCHEDULE_INTERVAL_MINUTES",
+                file=sys.stderr,
+            )
+            return 1
+        if args.start_at:
+            if args.start_now:
+                print(
+                    "--start-now and --start-at cannot be used together",
+                    file=sys.stderr,
+                )
+                return 1
+            start_now = False
         try:
-            register_jobs(scheduler)
+            description = register_jobs(
+                scheduler,
+                interval_minutes=interval_minutes,
+                start_now=start_now,
+                start_at=args.start_at,
+            )
         except ValueError as e:
             print(f"Scheduler failed to start: {e}", file=sys.stderr)
             return 1
@@ -182,7 +229,7 @@ def main() -> int:
 
         print(
             f"Scheduler started for {', '.join(p['product_id'] for p in products)} "
-            f"(daily at {config.SCHEDULE_HOUR:02d}:{config.SCHEDULE_MINUTE:02d}). Ctrl+C to stop."
+            f"({description}). Ctrl+C to stop."
         )
         try:
             scheduler.start()

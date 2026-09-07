@@ -26,10 +26,68 @@ def test_pages_render(client):
 
 def test_pages_include_key_elements(client):
     assert "btn-check-all" in client.get("/").text
+    assert "btn-save-schedule" in client.get("/").text
+    assert "schedule-interval-minutes" in client.get("/").text
     assert "products-tbody" in client.get("/products").text
     assert "alerts-tbody" in client.get("/alerts").text
     assert "notifications-tbody" in client.get("/notifications").text
     assert "echarts.min.js" in client.get("/").text
+
+
+def test_schedule_api_defaults_and_daily_update(client, tmp_db):
+    d = client.get("/api/schedule").json()
+    assert d["interval_minutes"] >= 0
+    assert d["start_at"]
+    assert d["description"]
+
+    r = client.post("/api/schedule", json={
+        "interval_minutes": 0,
+        "start_now": False,
+        "start_at": "08:15",
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["interval_minutes"] == 0
+    assert body["start_at"] == "08:15"
+    assert body["description"] == "daily at 08:15"
+
+    row = tmp_db.get_scheduler_settings()
+    assert row["interval_minutes"] == 0
+    assert row["start_at"] == "08:15"
+
+
+def test_schedule_api_interval_save(client, tmp_db):
+    r = client.post("/api/schedule", json={
+        "interval_minutes": 15,
+        "start_now": False,
+        "start_at": "09:30",
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["interval_minutes"] == 15
+    assert body["start_at"] == "09:30"
+    assert "every 15m" in body["description"]
+
+
+def test_schedule_api_start_now_save(client, tmp_db):
+    r = client.post("/api/schedule", json={
+        "interval_minutes": 10,
+        "start_now": True,
+        "start_at": None,
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["start_now"] is True
+    assert "scheduler start minute" in body["description"]
+
+
+def test_schedule_api_rejects_invalid_time(client):
+    r = client.post("/api/schedule", json={
+        "interval_minutes": 10,
+        "start_now": False,
+        "start_at": "25:00",
+    })
+    assert r.status_code == 400
 
 
 def test_overview_shape(client, tmp_db):

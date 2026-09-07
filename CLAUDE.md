@@ -13,7 +13,7 @@ pip install -r requirements.txt      # 安装依赖
 cp .env.example .env                 # 首次配置（填入 OPENAI_API_KEY）
 python main.py --repo "facebook/react" --check   # 手动巡检一个仓库（主入口）
 python main.py --task "..."          # 自由任务
-python main.py --schedule "repo"     # 阶段2：APScheduler 定时巡检
+python main.py --schedule            # 定时巡检（默认每日，可 --interval-minutes N）
 ```
 
 无测试框架。验证方式：`python main.py --repo ... --check` 跑通闭环，或 `python -c` 冒烟测工具函数。
@@ -42,6 +42,11 @@ Web 管理台（webapp/，python main.py --serve）：
   调 agent.resume() → notify 推送。含 product_id 的端点一律用 query 参数
   （uvicorn 会把 %2F 预解码为 /，路径参数不可靠）。调度器在 web 进程内为
   BackgroundScheduler（CLI --schedule 为 BlockingScheduler，行为不变）。
+  CLI 与 Web 共用 scheduler/schedule.py 的触发器策略：默认 CronTrigger
+  （SCHEDULE_HOUR:MINUTE），SCHEDULE_INTERVAL_MINUTES>0 时切 IntervalTrigger
+  （固定时钟锚点或 SCHEDULE_START_NOW=1 的启动分钟锚点，均按整分钟对齐）。
+  Web 概览页可在前端保存定时设置：写入 scheduler_settings 表并调用
+  apply_web_schedule() 即时重建调度任务；CLI --schedule 仍读 env/CLI 参数。
 
 ### 工具注册机制（新增工具必须同时改两处，通知工具例外）
 
@@ -86,7 +91,7 @@ Web 管理台（webapp/，python main.py --serve）：
 - **基线语义（刻意保留）**：`get_baseline` 均值**包含本次刚采集的观测**（流程是采集先入库、再查基线），因此数值偏离会被轻微稀释——历史点少时明显（3 个点时真实 -40% 显示约 -33%），30 天数据积累后影响可忽略（真实 -40% 显示约 -39%）。这是被测过的既有行为（test_get_baseline_mean）。改动会波及核心比较语义、baselines 缓存、三源测试与文档，收益仅在冷启动期，故**不改**；版本字符串的同类问题已由 `compare_version_change`（与上一次观测比）单独解决，不受此影响
 - **GitHub release 告警规则**（prompt 规则 3）：采集后用 `compare_version_change`（`tools/baseline.py`，确定性版本比较，与上一次观测比）判定——upgrade → info 级告警（`alert_type="version_upgrade"`）；downgrade → critical（`version_drop`）；same/first → 不告警；unknown → LLM 目测。**注意 `get_baseline` 包含刚采集的当前值，无法检出升级**，GitHub release 巡检必须用 `compare_version_change`。info 级直通 notify，不走 HITL
 - 告警去重：`create_alert` 内部查 `alerts` 表同 product+type 在 `DEDUP_WINDOW_HOURS`（默认24h）内是否已有
-- 阶段2预留：`scheduler/job.py`（已实现，`--schedule` 启动每日巡检）、Jinja2 报告、Isolation Forest 均未实现
+- 阶段2预留：`scheduler/job.py`（已实现，`--schedule` 启动每日/分钟间隔巡检）、Jinja2 报告、Isolation Forest 均未实现
 
 ## 环境注意事项
 

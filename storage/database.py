@@ -83,6 +83,14 @@ CREATE TABLE IF NOT EXISTS monitored_products (
     active INTEGER NOT NULL DEFAULT 1, -- 1 = monitored by scheduler, 0 = paused
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS scheduler_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    interval_minutes INTEGER NOT NULL DEFAULT 0,
+    start_now INTEGER NOT NULL DEFAULT 0,
+    start_at TEXT NOT NULL DEFAULT '09:00',
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -378,6 +386,48 @@ class Database:
         self.execute(
             "UPDATE monitored_products SET active = 0 WHERE product_id = ?",
             (product_id,),
+        )
+
+    # --- scheduler settings ---
+
+    def get_scheduler_settings(self) -> dict[str, Any] | None:
+        """Return the single Web scheduler settings row, if one was saved."""
+        rows = self.execute(
+            "SELECT interval_minutes, start_now, start_at, updated_at "
+            "FROM scheduler_settings WHERE id = 1"
+        )
+        if not rows:
+            return None
+        r = rows[0]
+        return {
+            "interval_minutes": int(r["interval_minutes"]),
+            "start_now": bool(r["start_now"]),
+            "start_at": r["start_at"],
+            "updated_at": r["updated_at"],
+        }
+
+    def upsert_scheduler_settings(
+        self,
+        interval_minutes: int,
+        start_now: bool,
+        start_at: str,
+    ) -> None:
+        """Persist the scheduler settings used by the Web console."""
+        self.execute(
+            "INSERT INTO scheduler_settings "
+            "(id, interval_minutes, start_now, start_at, updated_at) "
+            "VALUES (1, ?, ?, ?, ?) "
+            "ON CONFLICT (id) DO UPDATE SET "
+            "interval_minutes = excluded.interval_minutes, "
+            "start_now = excluded.start_now, "
+            "start_at = excluded.start_at, "
+            "updated_at = excluded.updated_at",
+            (
+                interval_minutes,
+                1 if start_now else 0,
+                start_at,
+                datetime.now().isoformat(timespec="seconds"),
+            ),
         )
 
     def close(self) -> None:

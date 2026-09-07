@@ -174,7 +174,7 @@ python main.py --register "appstore:284882215" appstore rating --product-args '{
 
 ---
 
-## 4. 定时巡检（自动每天跑）
+## 4. 定时巡检（每天固定时间 / 分钟间隔）
 
 注册好产品后（第 3 节 ③ 步），一条命令启动：
 
@@ -186,14 +186,31 @@ python main.py --list-products
 # [active] ecommerce:P1001        source=ecommerce_demo metric=price args={}
 # [active] appstore:284882215     source=appstore metric=rating args={'app_id': '284882215'}
 
-# 启动每日自动巡检（默认每天 09:00，可改 .env 的 SCHEDULE_HOUR/SCHEDULE_MINUTE）
+# 每日固定时间巡检（默认 09:00，可改 .env 的 SCHEDULE_HOUR/SCHEDULE_MINUTE）
 python main.py --schedule
 
-# 想启动时立刻先跑一轮再进入每日循环：
+# 想启动时立刻先跑一轮再进入定时循环：
 python main.py --schedule --schedule-now
+
+# 从当前时间起，每 10 分钟巡检一次所有 active 产品
+python main.py --schedule --interval-minutes 10 --start-now
+
+# 从每天 09:00 起每小时巡检一次
+python main.py --schedule --interval-minutes 60 --start-at 09:00
 
 # 停止：Ctrl+C
 ```
+
+分钟间隔同样可通过 `.env` 配置，CLI 与 Web 共用：
+`SCHEDULE_INTERVAL_MINUTES`（0 = 每日 cron，10/60/1440 分别表示 10 分钟/1 小时/1 天）、
+`SCHEDULE_START_NOW`（1 = 从启动时刻起算，0 = 以 `SCHEDULE_HOUR:SCHEDULE_MINUTE` 为锚点）。
+固定锚点已过时，IntervalTrigger 会自动对齐到下一个间隔分钟（例如锚点 09:00、间隔 10 分钟、
+10:05 启动时首轮在 10:10）。
+`--start-now` 的锚点是启动分钟，首次调度发生在下一个整分钟间隔；需要启动瞬间立即补一轮时，
+再叠加 `--schedule-now`。
+
+Web 管理台概览页的「定时巡检」面板可完成同样的设置：保存后写入 `scheduler_settings` 表并立即重建
+运行中的 Web 调度任务；此后 `--serve` 启动会优先使用该表，CLI `--schedule` 仍只读 `.env`/命令行参数。
 
 **管理注册表**：
 ```bash
@@ -231,7 +248,8 @@ python main.py --serve
 - **临界确认（HITL）在网页完成**：手动或定时巡检遇到 critical 告警会暂停，网页「待确认」区出现，等你 approve / reject；超时未处理**自动 reject**（默认 30 分钟，`.env` 配 `HITL_TIMEOUT_MINUTES` 可调）
 - **仅本机访问**：默认绑定 127.0.0.1（`WEB_HOST` / `WEB_PORT` 可调端口）；没有登录鉴权，不要绑定 0.0.0.0
 - 网页里触发巡检后，运行结果看「告警」页和「通知」页；也可查 `data/monitor.db`
-- `--serve` 自带每日定时巡检（与 `--schedule` 同配置，详情见第 4 节），CLI 原有用法不受影响
+- `--serve` 自带定时巡检（与 `--schedule` 同配置，支持每日 cron 或分钟间隔，详情见第 4 节），CLI 原有用法不受影响
+- 概览页「定时巡检」保存后立即重挂 APScheduler 任务，无需重启 Web 服务
 
 ---
 

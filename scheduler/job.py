@@ -1,8 +1,7 @@
 """APScheduler 集成 —— 周期性自动巡检。
 
-每个被监控的产品在每日 cron 触发时运行一次 agent 巡检。
-调度器持有主循环：通过产品注册表遍历所有 active 产品，
-逐个注册每日定时任务。
+通过产品注册表遍历所有 active 产品，为每个产品注册定时任务。
+默认使用每日 cron；配置分钟间隔后改用 IntervalTrigger。
 """
 
 from __future__ import annotations
@@ -10,8 +9,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-import config
 from agent.core import Agent, AgentError
+from scheduler.schedule import build_schedule_trigger, schedule_description
 
 logger = logging.getLogger(__name__)
 
@@ -51,16 +50,27 @@ def run_daily_check(product: dict) -> None:
         return None
 
 
-def register_jobs(scheduler: Any) -> None:
-    """Register a daily cron job per active registered product.
+def register_jobs(
+    scheduler: Any,
+    interval_minutes: int | None = None,
+    start_now: bool | None = None,
+    start_at: str | None = None,
+) -> str:
+    """Register one scheduled job per active registered product.
 
     Args:
         scheduler: an APScheduler BlockingScheduler (or AsyncIOScheduler).
+        interval_minutes: positive value enables interval mode; 0 keeps the
+            daily cron; None reads ``config.SCHEDULE_INTERVAL_MINUTES``.
+        start_now: anchor an interval schedule at the scheduler start minute.
+        start_at: override the fixed HH:MM clock time.
 
     Raises:
         ValueError: if no active products are registered.
+
+    Returns:
+        Human-readable schedule description.
     """
-    from apscheduler.triggers.cron import CronTrigger
     from tools.helpers import get_db
 
     products = get_db().list_products(active_only=True)
@@ -71,7 +81,7 @@ def register_jobs(scheduler: Any) -> None:
             "'{\"owner\": \"facebook\", \"repo\": \"react\"}'"
         )
 
-    trigger = CronTrigger(hour=config.SCHEDULE_HOUR, minute=config.SCHEDULE_MINUTE)
+    trigger = build_schedule_trigger(interval_minutes, start_now, start_at)
     for p in products:
         scheduler.add_job(
             run_daily_check,
@@ -80,10 +90,11 @@ def register_jobs(scheduler: Any) -> None:
             id=f"daily-check-{p['product_id'].replace('/', '-').replace(':', '-')}",
             replace_existing=True,
         )
+    description = schedule_description(interval_minutes, start_now, start_at)
     logger.info(
-        "Registered %d daily job(s) at %02d:%02d: %s",
+        "Registered %d scheduled job(s); %s: %s",
         len(products),
-        config.SCHEDULE_HOUR,
-        config.SCHEDULE_MINUTE,
+        description,
         ", ".join(p["product_id"] for p in products),
     )
+    return description

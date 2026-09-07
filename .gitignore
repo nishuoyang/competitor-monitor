@@ -36,3 +36,7 @@ Thumbs.db
 
 # Brainstorm visual companion prototypes
 .superpowers/
+
+# --- Project files ---
+.agents
+AGENTS.md

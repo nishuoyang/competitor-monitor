@@ -11,6 +11,31 @@
   <div class="kpi"><span>通知成功率 7d</span><b id="kpi-notify">-</b></div>
 </div>
 <div id="pending-banner" class="banner" hidden></div>
+<div class="panel">
+  <div class="schedule-head">
+    <h2>定时巡检</h2>
+    <span class="muted" id="schedule-summary"></span>
+  </div>
+  <div class="schedule-row">
+    <div class="segmented" id="schedule-mode">
+      <button type="button" class="active" data-mode="daily">每日</button>
+      <button type="button" data-mode="interval">间隔</button>
+    </div>
+    <label id="schedule-time-field">
+      <span id="schedule-time-label">每日时间</span>
+      <input id="schedule-time" type="time" value="09:00">
+    </label>
+    <label id="schedule-interval-field" hidden>
+      <span>间隔（分钟）</span>
+      <input id="schedule-interval-minutes" type="number" min="1" step="1" value="10">
+    </label>
+    <label id="schedule-start-now-field" class="checkline" hidden>
+      <input id="schedule-start-now" type="checkbox">当前时间
+    </label>
+    <button class="btn primary" id="btn-save-schedule">保存</button>
+  </div>
+  <p class="muted" id="schedule-status" role="status"></p>
+</div>
 <div id="chart-overview" class="panel" style="height:320px"></div>
 <div class="panel">
   <h2>最近告警</h2>
@@ -22,5 +47,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/vendor/echarts.min.js"></script>
+<script src="/static/schedule.js"></script>
 <script src="/static/dashboard.js"></script>
 {% endblock %}

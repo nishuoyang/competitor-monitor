@@ -42,6 +42,12 @@ DINGTALK_WEBHOOK_SECRET: str = os.getenv("DINGTALK_WEBHOOK_SECRET", "")
 # --- Scheduling ---
 SCHEDULE_HOUR: int = int(os.getenv("SCHEDULE_HOUR", "9"))
 SCHEDULE_MINUTE: int = int(os.getenv("SCHEDULE_MINUTE", "0"))
+# 0 = fixed daily cron at SCHEDULE_HOUR:SCHEDULE_MINUTE.
+# >0 = repeat every N minutes (60 = hourly, 1440 = daily).
+SCHEDULE_INTERVAL_MINUTES: int = int(os.getenv("SCHEDULE_INTERVAL_MINUTES", "0"))
+# 1 = anchor interval checks at the scheduler start minute;
+# 0 = anchor at SCHEDULE_HOUR:SCHEDULE_MINUTE.
+SCHEDULE_START_NOW: bool = os.getenv("SCHEDULE_START_NOW", "0") == "1"
 # Run one check per repo immediately when the scheduler starts.
 SCHEDULE_RUN_ON_START: bool = os.getenv("SCHEDULE_RUN_ON_START", "0") == "1"
 

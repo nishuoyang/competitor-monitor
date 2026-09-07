@@ -124,15 +124,23 @@ python main.py --register "ecommerce:P1001" ecommerce_demo price
 python main.py --list-products
 python main.py --unregister "github:facebook/react"
 
-# 启动每日巡检（遍历所有 active 产品，Ctrl+C 停止）
+# 启动定时巡检（遍历所有 active 产品，Ctrl+C 停止）
 python main.py --schedule
 python main.py --schedule --schedule-now   # 启动先跑一轮
+
+# 从当前时间起每 10 分钟巡检一次
+python main.py --schedule --interval-minutes 10 --start-now
+
+# 从每天 09:00 起每小时巡检一次
+python main.py --schedule --interval-minutes 60 --start-at 09:00
 
 # Web 管理台（本地 127.0.0.1:8000）：看板/产品/告警/通知 + 浏览器内 HITL 确认
 python main.py --serve
 ```
 
-**配置**（`.env`）：`OPENAI_API_KEY` 必填；`GITHUB_TOKEN` 建议（匿名 60 次/h）；`FLYBOOK_WEBHOOK_URL/SECRET`、`DINGTALK_WEBHOOK_URL/SECRET` 可选；`THRESHOLD_RATIO` 默认 0.1；`SCHEDULE_HOUR/MINUTE` 定时时间。
+**配置**（`.env`）：`OPENAI_API_KEY` 必填；`GITHUB_TOKEN` 建议（匿名 60 次/h）；`FLYBOOK_WEBHOOK_URL/SECRET`、`DINGTALK_WEBHOOK_URL/SECRET` 可选；`THRESHOLD_RATIO` 默认 0.1；`SCHEDULE_HOUR/MINUTE` 为定时锚点，`SCHEDULE_INTERVAL_MINUTES` 为 0 时保持每日一次，大于 0 时按 N 分钟循环。
+
+Web 管理台概览页的「定时巡检」面板可直接切换每日/间隔并保存；保存后写入 `scheduler_settings` 表并立即重建 Web 调度任务，`--serve` 启动时优先读取该表，CLI `--schedule` 不受影响。
 
 ## 🧪 测试
 

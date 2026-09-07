@@ -14,6 +14,16 @@ body { margin: 0; font-family: system-ui, "Segoe UI", "Microsoft YaHei", sans-se
 .content { flex: 1; padding: 20px 24px; min-width: 0; }
 .page-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
 h1 { font-size: 20px; margin: 0; }
+.schedule-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.schedule-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-top: 10px; }
+.schedule-row label { display: block; }
+.schedule-row label span { display: block; color: var(--muted); font-size: 11px; margin-bottom: 3px; }
+.schedule-row label.checkline { display: inline-flex; align-items: center; gap: 6px; padding-bottom: 9px; font-size: 13px; color: var(--text); }
+.schedule-row label.checkline span { display: inline; font-size: 13px; margin: 0; }
+.segmented { display: inline-flex; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; }
+.segmented button { border: 0; background: #fff; padding: 7px 12px; cursor: pointer; font-size: 13px; color: var(--text); }
+.segmented button + button { border-left: 1px solid #cbd5e1; }
+.segmented button.active { background: var(--accent); color: #fff; }
 .btn { border: 1px solid #cbd5e1; background: #fff; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
@@ -37,7 +47,9 @@ h1 { font-size: 20px; margin: 0; }
 .badge.ok { background: #dcfce7; color: var(--ok); }
 .badge.err { background: #fecaca; color: var(--danger); }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)) auto; gap: 8px; align-items: end; margin-bottom: 8px; }
-input[type=text], select { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; width: 100%; }
+input[type=text], input[type=time], input[type=number], select { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; width: 100%; }
+input[type=time], input[type=number] { width: 180px; }
+.checkline input[type=checkbox] { width: auto; }
 .muted { color: var(--muted); font-size: 12px; }
 .detail-row td { background: #f8fafc; }
 .pending-item button { margin-left: 6px; }
