@@ -11,7 +11,14 @@ from tools.collector import collect_product_price
 
 
 def test_factory_registers_all_sources():
-    for src in ("github", "ecommerce_demo", "ecommerce_http", "appstore"):
+    for src in (
+        "github",
+        "ecommerce_demo",
+        "ecommerce_http",
+        "ecommerce_feed",
+        "ecommerce_jsonld",
+        "appstore",
+    ):
         assert create_collector(src) is not None
 
 
@@ -72,6 +79,26 @@ def test_price_tool_stores_raw(tmp_db):
     rows = tmp_db.query_raw("ecommerce:P2001", "price", 30)
     assert len(rows) == 1
     assert rows[0]["value"] == obs["value"]
+
+
+def test_appstore_collector_returns_icon(monkeypatch):
+    from collectors import appstore_collector as module
+
+    monkeypatch.setattr(
+        module.AppStoreCollector,
+        "_get_json",
+        lambda self, url: {
+            "results": [{
+                "averageUserRating": 4.5,
+                "userRatingCount": 100,
+                "trackName": "Demo App",
+                "artworkUrl100": "https://example.com/icon.jpg",
+            }]
+        },
+    )
+    obs = module.AppStoreCollector().collect(app_id="123")
+
+    assert obs["extras"]["icon_url"] == "https://example.com/icon.jpg"
 
 
 @pytest.mark.network

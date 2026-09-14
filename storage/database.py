@@ -91,6 +91,44 @@ CREATE TABLE IF NOT EXISTS scheduler_settings (
     start_at TEXT NOT NULL DEFAULT '09:00',
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS appstore_apps (
+    app_id TEXT PRIMARY KEY,
+    country TEXT NOT NULL,
+    name TEXT NOT NULL,
+    icon_url TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    last_rating REAL,
+    last_rating_count INTEGER,
+    last_collected_at TEXT,
+    last_error TEXT,
+    last_error_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS appstore_rating_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    app_id TEXT NOT NULL,
+    rating REAL NOT NULL,
+    rating_count INTEGER,
+    collected_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_appstore_samples_app_time
+    ON appstore_rating_samples(app_id, collected_at);
+
+CREATE TABLE IF NOT EXISTS appstore_rating_rollups (
+    app_id TEXT NOT NULL,
+    bucket_start TEXT NOT NULL,
+    avg_rating REAL NOT NULL,
+    last_rating REAL NOT NULL,
+    min_rating REAL NOT NULL,
+    max_rating REAL NOT NULL,
+    last_rating_count INTEGER,
+    sample_count INTEGER NOT NULL,
+    PRIMARY KEY (app_id, bucket_start)
+);
 """
 
 
@@ -428,6 +466,126 @@ class Database:
                 start_at,
                 datetime.now().isoformat(timespec="seconds"),
             ),
+        )
+
+    # --- appstore_live ---
+
+    def upsert_appstore_app(
+        self, app_id: str, country: str, name: str, icon_url: str | None
+    ) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
+        self.execute(
+            "INSERT INTO appstore_apps "
+            "(app_id, country, name, icon_url, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (app_id) DO UPDATE SET "
+            "country = excluded.country, name = excluded.name, "
+            "icon_url = excluded.icon_url, active = 1, updated_at = excluded.updated_at",
+            (app_id, country, name, icon_url, now, now),
+        )
+
+    def list_appstore_apps(self, active_only: bool = True) -> list[dict[str, Any]]:
+        where = "WHERE active = 1" if active_only else ""
+        return self.execute(
+            "SELECT app_id, country, name, icon_url, active, "
+            "last_rating, last_rating_count, last_collected_at, "
+            "last_error, last_error_at, created_at, updated_at "
+            f"FROM appstore_apps {where} ORDER BY name, app_id"
+        )
+
+    def get_appstore_app(self, app_id: str) -> dict[str, Any] | None:
+        rows = self.execute(
+            "SELECT * FROM appstore_apps WHERE app_id = ?", (app_id,)
+        )
+        return rows[0] if rows else None
+
+    def deactivate_appstore_app(self, app_id: str) -> None:
+        self.execute(
+            "UPDATE appstore_apps SET active = 0, updated_at = ? WHERE app_id = ?",
+            (datetime.now().isoformat(timespec="seconds"), app_id),
+        )
+
+    def insert_appstore_sample(
+        self, app_id: str, rating: float, rating_count: int | None, collected_at: str
+    ) -> None:
+        self.execute(
+            "INSERT INTO appstore_rating_samples "
+            "(app_id, rating, rating_count, collected_at) VALUES (?, ?, ?, ?)",
+            (app_id, rating, rating_count, collected_at),
+        )
+
+    def upsert_appstore_rollup(
+        self,
+        app_id: str,
+        bucket_start: str,
+        rating: float,
+        rating_count: int | None,
+    ) -> None:
+        self.execute(
+            "INSERT INTO appstore_rating_rollups "
+            "(app_id, bucket_start, avg_rating, last_rating, min_rating, "
+            "max_rating, last_rating_count, sample_count) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 1) "
+            "ON CONFLICT (app_id, bucket_start) DO UPDATE SET "
+            "avg_rating = "
+            "(avg_rating * sample_count + excluded.avg_rating) / (sample_count + 1), "
+            "last_rating = excluded.last_rating, "
+            "min_rating = MIN(min_rating, excluded.min_rating), "
+            "max_rating = MAX(max_rating, excluded.max_rating), "
+            "last_rating_count = excluded.last_rating_count, "
+            "sample_count = sample_count + 1",
+            (app_id, bucket_start, rating, rating, rating, rating, rating_count),
+        )
+
+    def mark_appstore_success(
+        self,
+        app_id: str,
+        rating: float,
+        rating_count: int | None,
+        collected_at: str,
+        name: str | None = None,
+        icon_url: str | None = None,
+    ) -> None:
+        self.execute(
+            "UPDATE appstore_apps SET last_rating = ?, last_rating_count = ?, "
+            "last_collected_at = ?, last_error = NULL, last_error_at = NULL, "
+            "name = COALESCE(?, name), icon_url = COALESCE(?, icon_url), "
+            "updated_at = ? WHERE app_id = ?",
+            (rating, rating_count, collected_at, name, icon_url, collected_at, app_id),
+        )
+
+    def mark_appstore_error(self, app_id: str, error: str, at: str) -> None:
+        self.execute(
+            "UPDATE appstore_apps SET last_error = ?, last_error_at = ?, "
+            "updated_at = ? WHERE app_id = ?",
+            (error[:500], at, at, app_id),
+        )
+
+    def query_appstore_samples(self, app_id: str, since: str) -> list[dict[str, Any]]:
+        return self.execute(
+            "SELECT app_id, rating, rating_count, collected_at FROM "
+            "appstore_rating_samples WHERE app_id = ? AND collected_at >= ? "
+            "ORDER BY collected_at ASC, id ASC",
+            (app_id, since),
+        )
+
+    def query_appstore_rollups(self, app_id: str, since: str) -> list[dict[str, Any]]:
+        return self.execute(
+            "SELECT app_id, bucket_start, avg_rating, last_rating, min_rating, "
+            "max_rating, last_rating_count, sample_count FROM "
+            "appstore_rating_rollups WHERE app_id = ? AND bucket_start >= ? "
+            "ORDER BY bucket_start ASC",
+            (app_id, since),
+        )
+
+    def cleanup_appstore_history(self, sample_cutoff: str, rollup_cutoff: str) -> None:
+        self.execute(
+            "DELETE FROM appstore_rating_samples WHERE collected_at < ?",
+            (sample_cutoff,),
+        )
+        self.execute(
+            "DELETE FROM appstore_rating_rollups WHERE bucket_start < ?",
+            (rollup_cutoff,),
         )
 
     def close(self) -> None:

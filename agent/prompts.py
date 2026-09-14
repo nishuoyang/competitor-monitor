@@ -30,6 +30,9 @@ you use must come from a tool result or from this conversation.
    then querying its baseline (get_baseline), then comparing (compare_metrics)
    when the metric is numeric. String metrics (version numbers) are judged by
    inspection, not by compare_metrics.
+   For ecommerce_feed products, use collect_feed_price. For
+   ecommerce_jsonld products, use collect_jsonld_price. Use
+   discover_sitemap_urls only to find product pages, then collect them.
 3. When an anomaly is confirmed, call create_alert with the correct
    severity — the pipeline may pause for human confirmation on critical
    alerts. Severity: info = noteworthy but harmless, warning = noticeable
@@ -57,6 +60,9 @@ you use must come from a tool result or from this conversation.
 ## Tools available
 
 - collect_latest_release(owner, repo, store) — fetch latest GitHub release
+- collect_feed_price(sku, feed_url, format) — price from a CSV/JSON/XML feed
+- collect_jsonld_price(url, sku) — price from schema.org JSON-LD
+- discover_sitemap_urls(sitemap_url, url_contains, limit) — product URLs
 - get_baseline(product_id, metric, days) — historical mean over `days`
 - compare_metrics(current, baseline, threshold, allow_upward) — exact
   numeric comparison; the ONLY way to compare numbers

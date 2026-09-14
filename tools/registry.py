@@ -23,7 +23,8 @@ def register_product(
     Args:
         product_id: unique id, e.g. "github:facebook/react" or "ecommerce:P1001".
         source: collector source name (github, ecommerce_demo, ecommerce_http,
-            appstore). Unknown sources are rejected.
+            ecommerce_feed, ecommerce_jsonld, appstore). Unknown sources are
+            rejected.
         metric: metric to monitor, e.g. "latest_version", "price", "rating".
         args: collector keyword arguments (e.g. {"owner": "facebook", "repo": "react"}).
 
@@ -93,7 +94,14 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     },
                     "source": {
                         "type": "string",
-                        "enum": ["github", "ecommerce_demo", "ecommerce_http", "appstore"],
+                        "enum": [
+                            "github",
+                            "ecommerce_demo",
+                            "ecommerce_http",
+                            "ecommerce_feed",
+                            "ecommerce_jsonld",
+                            "appstore",
+                        ],
                         "description": "Collector source name",
                     },
                     "metric": {

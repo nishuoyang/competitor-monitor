@@ -93,6 +93,32 @@ BlockingScheduler (主进程阻塞)
 
 **要点**：定时任务用 `_AutoApprove` provider——critical 告警也直接放行，保证无人值守时巡检不被卡死。
 
+### 1.5 Web 管理台数据流（webapp/app.py）
+
+Web 管理台有两条相互独立的执行链路：
+
+```
+Agent 巡检：
+  Web UI 手动/调度
+    -> TaskRunner（每次新建独立 Agent 实例）
+    -> langgraph / LLM / HITL
+    -> 告警、通知、报告
+
+App Store 实时评分：
+  appstore_apps(active=1)
+    -> AppStoreLiveScheduler（每应用 IntervalTrigger 30s，独立 BackgroundScheduler）
+    -> AppStoreCollector -> iTunes Search API
+    -> appstore_rating_samples（30 秒原始样本，保留 24h）
+    -> appstore_rating_rollups（5 分钟聚合桶，保留 30d）
+    -> GET /api/appstore/overview?window=1h|6h|24h|7d
+    -> 确定性降采样（每应用每窗口 <= 300 点）
+    -> /appstore 前端每 10 秒轮询 -> 每应用独立 ECharts 卡片
+```
+
+App Store 清理任务每 5 分钟删除超过 24 小时的原始样本和超过 30 天的聚合桶；添加、移除或重新激活应用后会重建对应任务。实时评分链路不经过 `TaskRunner`、langgraph、prompt 或 Function Calling。
+
+`create_app(scheduler_enabled=False)` 用于测试：lifespan 不启动通用 Web 调度器和 App Store 实时调度器，`app.state.appstore_scheduler` 保持 `None`，因此测试不会产生后台采集任务或 iTunes 网络请求。
+
 ---
 
 ## 2. Agent 初始化（agent/core.py `Agent.__init__`）
@@ -104,7 +130,7 @@ BlockingScheduler (主进程阻塞)
 创建 OpenAI client (base_url 支持 DeepSeek 等兼容端点)
   │
   ▼
-_build_tools() ──► 合并 6 个 tools 模块的 TOOL_SPECS ──► 16 个 LLM 可见工具
+_build_tools() ──► 合并 7 个 tools 模块的 TOOL_SPECS ──► 19 个 LLM 可见工具
   │                （collector/baseline/alert/report/eval/registry）
   │                ⚠️ notifier_tools 故意排除 —— LLM 看不到通知工具
   ▼
@@ -252,15 +278,15 @@ LLM 输出 tool_calls → _dispatch(call)
   └─ 结果作为 role=tool 消息回填 messages
 ```
 
-### 5.2 工具清单（16 个 LLM 可见 + 2 个仅内部）
+### 5.2 工具清单（19 个 LLM 可见 + 2 个仅内部）
 
-#### LLM 可见工具（16 个，注册在 `_build_tools()` + `_TOOL_FUNCTIONS`）
+#### LLM 可见工具（19 个，注册在 `_build_tools()` + `_TOOL_FUNCTIONS`）
 
 | 工具 | 模块 | 参数 | 返回要点 | 副作用 |
 | --- | --- | --- | --- | --- |
 | `collect_latest_release` | collector | owner, repo, store=true | product_id/metric/value/extras(release_time, release_notes, html_url) | store 时写 raw_data |
 | `collect_product_price` | collector | sku, source=demo/http, base_url, store | value=价格 float | 写 raw_data；http 缺 base_url 报错 |
-| `collect_appstore_rating` | collector | app_id, store | value=评分 0-5，extras(rating_count, app_name) | 写 raw_data |
+| `collect_appstore_rating` | collector | app_id, country | value=评分 0-5，extras(rating_count, app_name, icon_url) | 写 raw_data |
 | `get_baseline` | baseline | product_id, metric, days | baseline_value(均值)/data_points/values | 均值缓存进 baselines 表 |
 | `compare_metrics` | baseline | current, baseline, threshold=0.1, allow_upward | is_anomaly/direction/deviation_ratio/reason | 无（纯计算） |
 | `compare_version_change` | baseline | product_id, metric, days, current | change=upgrade/downgrade/same/first/unknown + previous/reason | 无（确定性版本比较，排除刚采集的当前值后与上一次观测比） |
@@ -460,8 +486,8 @@ Database 单例（tools/helpers.get_db()，线程锁保护）
 ### 10.1 本地测试
 
 ```
-python -m pytest              # 66 项，临时 DB 隔离，~7s
-python -m pytest -m network   # +2 项真实 API（GitHub/iTunes）
+python -m pytest              # 收集 170 项本地测试，另 8 项网络测试默认跳过
+python -m pytest -m network   # 真实 API / Feed / Sitemap / JSON-LD
 ```
 
 测试分层：
@@ -476,6 +502,9 @@ python -m pytest -m network   # +2 项真实 API（GitHub/iTunes）
 | test_report.py | 渲染全 section/空态/文件名/HTML 格式 |
 | test_agent_hitl.py | 真实 langgraph + 脚本化 fake LLM：critical 暂停/approve/reject/warning 直通/无告警/alert_id 合并/多条告警收集/升级 severity 同步 |
 | test_eval.py | record+聚合 |
+| test_appstore_live.py | App Store 清单/样本/聚合/窗口降采样/清理/实时调度器 |
+| test_webapp.py | Web 页面/API/HITL/调度器/App Store 页面与后台采集隔离 |
+| test_product_web_live.py | 公开 CSV/JSON/XML Feed、Allbirds Sitemap、ProductGroup JSON-LD（仅 network） |
 
 **隔离机制**：`tmp_db` fixture 把 `config.DB_PATH` 指向 tmp_path 并重置 `get_db()` 单例——测试写临时库，不碰真实 `data/monitor.db`。
 

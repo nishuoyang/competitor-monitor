@@ -7,6 +7,43 @@ from datetime import datetime, timedelta
 import pytest
 
 
+def test_run_daily_check_auto_approves_critical(monkeypatch):
+    from scheduler import job
+
+    calls = {}
+
+    class FakeApprovalProvider:
+        def confirm(self, alerts):
+            calls["alerts"] = alerts
+            return "approved"
+
+    class FakeAgent:
+        def __init__(self):
+            self.approval_provider = FakeApprovalProvider()
+
+        def run(self, task):
+            return "paused", [{"severity": "critical", "alert_id": 1}]
+
+        def resume(self, decision):
+            calls["decision"] = decision
+            return "completed"
+
+    monkeypatch.setattr(job, "Agent", FakeAgent)
+
+    result = job.run_daily_check(
+        {
+            "product_id": "ecommerce:P1",
+            "source": "ecommerce_demo",
+            "metric": "price",
+            "args": {},
+        }
+    )
+
+    assert calls["decision"] is True
+    assert calls["alerts"] == [{"severity": "critical", "alert_id": 1}]
+    assert result == "completed"
+
+
 def test_interval_trigger_step_is_exact_minutes():
     from apscheduler.triggers.interval import IntervalTrigger
     from scheduler.schedule import build_schedule_trigger

@@ -150,6 +150,32 @@ def test_no_alert_routes_through(no_webhook, tmp_db):
     assert len(tmp_db.execute("SELECT * FROM alerts")) == 0
 
 
+def test_runtime_error_does_not_auto_resume(tmp_db):
+    class RuntimeErrorGraph:
+        def __init__(self):
+            self.calls = []
+
+        def invoke(self, payload, config):
+            self.calls.append(payload)
+            if len(self.calls) == 1:
+                raise RuntimeError("graph failed")
+            return {"final_answer": "must not auto-resume"}
+
+        def get_state(self, config):
+            return None
+
+    agent = Agent.__new__(Agent)
+    agent.graph = RuntimeErrorGraph()
+
+    with pytest.raises(RuntimeError, match="graph failed"):
+        agent.run("检查 H1")
+
+    assert len(agent.graph.calls) == 1
+    summary = tmp_db.eval_summary(7)
+    assert summary["total_runs"] == 1
+    assert summary["success_runs"] == 0
+
+
 def test_pending_alerts_carry_real_alert_ids(no_webhook, tmp_db):
     """pending_alerts must merge the create_alert RESPONSE (real DB id),
     not just the LLM's args."""

@@ -86,11 +86,15 @@ def _collector_classes() -> list[type[Collector]]:
         ECommerceHttpCollector,
     )
     from collectors.github_collector import GitHubReleaseCollector
+    from collectors.jsonld_collector import JsonLdProductCollector
+    from collectors.product_feed_collector import ProductFeedCollector
 
     return [
         GitHubReleaseCollector,
         ECommerceHttpCollector,
         ECommerceDemoCollector,
+        ProductFeedCollector,
+        JsonLdProductCollector,
         AppStoreCollector,
     ]
 

@@ -11,10 +11,52 @@ from __future__ import annotations
 from __future__ import annotations
 
 import argparse
+import queue
 import sys
-from typing import Any
+import threading
+from typing import Any, Callable
 
 import config
+
+
+def _prompt_for_approval(
+    timeout: float,
+    input_fn: Callable[[str], str] | None = None,
+    output_fn: Callable[[str], Any] | None = None,
+) -> str:
+    """Read one CLI approval decision without letting timeout race the input."""
+    input_fn = input_fn or input
+    output_fn = output_fn or print
+    prompt = "发送该告警通知？(approve/reject) [reject]: "
+
+    if timeout <= 0:
+        try:
+            answer = input_fn(prompt).strip().lower()
+        except EOFError:
+            answer = ""
+        return "approved" if answer in ("approve", "y", "yes") else "rejected"
+
+    response: queue.Queue[str] = queue.Queue(maxsize=1)
+
+    def _read_input() -> None:
+        try:
+            response.put(input_fn(prompt))
+        except EOFError:
+            response.put("")
+
+    thread = threading.Thread(
+        target=_read_input,
+        name="cli-approval-input",
+        daemon=True,
+    )
+    thread.start()
+
+    try:
+        answer = response.get(timeout=timeout).strip().lower()
+    except queue.Empty:
+        output_fn(f"\n(超过 {timeout:.0f}s 未确认，自动拒绝)")
+        return "rejected"
+    return "approved" if answer in ("approve", "y", "yes") else "rejected"
 
 
 def parse_args() -> argparse.Namespace:
@@ -246,8 +288,6 @@ def main() -> int:
             """Ask the human on the terminal; timeout auto-rejects."""
 
             def confirm(self, alerts: list[dict[str, Any]]) -> str:
-                from threading import Timer
-
                 print("\n" + "=" * 60)
                 print(f"[HITL] {len(alerts)} 条 Critical 告警待确认")
                 for i, alert in enumerate(alerts, 1):
@@ -258,29 +298,7 @@ def main() -> int:
                     print(f"  alert  : #{alert.get('alert_id', '?')}")
                 print("=" * 60)
 
-                result: list[str] = []
-
-                def _auto_reject() -> None:
-                    result.append("rejected")
-                    print(
-                        f"\n(超过 {args.approval_timeout:.0f}s 未确认，自动拒绝)"
-                    )
-
-                timer: Timer | None = None
-                if args.approval_timeout > 0:
-                    timer = Timer(args.approval_timeout, _auto_reject)
-                    timer.daemon = True
-                    timer.start()
-
-                try:
-                    answer = input("发送该告警通知？(approve/reject) [reject]: ").strip().lower()
-                except EOFError:
-                    answer = ""
-                if timer:
-                    timer.cancel()
-                if answer in ("approve", "y", "yes"):
-                    return "approved"
-                return "rejected" if not result else result[0]
+                return _prompt_for_approval(args.approval_timeout)
 
         try:
             agent = Agent()  # HITL is driven by interrupt + resume, no provider needed here

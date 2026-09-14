@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>App Store 实时评分</h1>
+    <p class="muted" id="appstore-status" role="status">加载中…</p>
+  </div>
+  <button class="btn primary" id="btn-add-appstore" type="button">添加应用</button>
+</div>
+<form id="appstore-add-form" class="panel" hidden>
+  <div class="form-grid">
+    <input id="appstore-input" type="text" placeholder="App Store 链接或数字 App ID"
+           aria-label="App Store 链接或数字 App ID" autocomplete="off">
+    <input id="appstore-country" type="text" value="cn"
+           placeholder="国家/地区，如 cn / us" aria-label="国家或地区代码"
+           autocomplete="off" maxlength="2">
+    <button class="btn primary" id="btn-save-appstore" type="submit">保存</button>
+  </div>
+  <p class="appstore-form-error" id="appstore-error" role="alert"></p>
+</form>
+<div class="panel">
+  <div class="segmented" id="appstore-window" role="group" aria-label="时间窗口">
+    <button class="active" type="button" data-window="1h">1h</button>
+    <button type="button" data-window="6h">6h</button>
+    <button type="button" data-window="24h">24h</button>
+    <button type="button" data-window="7d">7d</button>
+  </div>
+</div>
+<div id="appstore-grid" class="appstore-grid"></div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/vendor/echarts.min.js"></script>
+<script src="/static/appstore.js"></script>
+{% endblock %}

@@ -42,7 +42,16 @@ def run_daily_check(product: dict) -> None:
         # human (the alert is still created and notified).
         agent = Agent()
         task = build_check_task(product)
-        answer, _pending = agent.run(task)
+        answer, pending = agent.run(task)
+        if pending:
+            decision = agent.approval_provider.confirm(pending)
+            logger.info(
+                "Scheduled check paused for HITL: %s (%d critical alert(s), %s)",
+                pid,
+                len(pending),
+                decision,
+            )
+            answer = agent.resume(decision == "approved")
         logger.info("Scheduled check done: %s\n%s", pid, answer)
         return answer
     except AgentError as e:

@@ -30,6 +30,7 @@ from tools import baseline as baseline_tools
 from tools import collector as collector_tools
 from tools import eval as eval_tools
 from tools import notifier as notifier_tools
+from tools import product_web as product_web_tools
 from tools import registry as registry_tools
 from tools import report as report_tools
 
@@ -57,6 +58,9 @@ class AgentState(TypedDict, total=False):
 _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "collect_latest_release": collector_tools.collect_latest_release,
     "collect_product_price": collector_tools.collect_product_price,
+    "collect_feed_price": product_web_tools.collect_feed_price,
+    "collect_jsonld_price": product_web_tools.collect_jsonld_price,
+    "discover_sitemap_urls": product_web_tools.discover_sitemap_urls,
     "collect_appstore_rating": collector_tools.collect_appstore_rating,
     "get_baseline": baseline_tools.get_baseline,
     "compare_metrics": baseline_tools.compare_metrics,
@@ -88,6 +92,7 @@ def _build_tools() -> list[dict[str, Any]]:
     specs: list[dict[str, Any]] = []
     for module in (
         collector_tools,
+        product_web_tools,
         baseline_tools,
         alert_tools,
         report_tools,
@@ -428,8 +433,8 @@ class Agent:
         """Start (or resume) a pipeline run.
 
         Args:
-            user_message: the task for the agent. Passing the same message
-                again after a pause resumes the suspended run.
+            user_message: the task for the agent. A paused run must be
+                continued through resume(), never by invoking run() again.
 
         Returns:
             (final_answer, pending_alerts) — pending_alerts is the list of
@@ -444,11 +449,6 @@ class Agent:
         try:
             result = graph.invoke(
                 {"user_message": user_message}, config=config_dict
-            )
-        except RuntimeError:
-            # A checkpoint already exists for this thread: resume it.
-            result = graph.invoke(
-                Command(resume=True), config=config_dict
             )
         except Exception as e:
             # Failed run — record the failure signal, then re-raise.

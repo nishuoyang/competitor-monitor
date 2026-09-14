@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from appstore_live.service import AppStoreInputError
 from scheduler.job import build_check_task
 from tools import registry as registry_tools
 from tools.helpers import get_db
@@ -28,6 +29,14 @@ def _registry(request: Request):
 
 def _runner(request: Request):
     return request.app.state.runner
+
+
+def _appstore_service(request: Request):
+    return request.app.state.appstore_service
+
+
+def _appstore_scheduler(request: Request):
+    return request.app.state.appstore_scheduler
 
 
 def _find_product(db, product_id: str) -> dict | None:
@@ -180,6 +189,85 @@ def series_api(request: Request, product_id: str, days: int = 30):
         ],
         "baseline": baseline["value"] if baseline else None,
     }
+
+
+# --- App Store live ratings ---
+
+class AppStoreAppCreate(BaseModel):
+    input: str = Field(min_length=1)
+    country: str = "cn"
+
+
+@router.get("/appstore/apps")
+def appstore_apps(request: Request):
+    service = _appstore_service(request)
+    registered = {
+        row["product_id"]
+        for row in get_db().list_products(active_only=False)
+    }
+    apps = [
+        service.public_app(app)
+        for app in service.db.list_appstore_apps(active_only=True)
+    ]
+    scheduler = _appstore_scheduler(request)
+    for app in apps:
+        app["registered"] = f"appstore:{app['app_id']}" in registered
+        app["scheduler_running"] = bool(
+            scheduler
+            and scheduler.scheduler.running
+            and scheduler.scheduler.get_job(f"appstore-live-{app['app_id']}")
+        )
+    return {"apps": apps, "count": len(apps)}
+
+
+@router.post("/appstore/apps")
+def appstore_add(body: AppStoreAppCreate, request: Request):
+    try:
+        app = _appstore_service(request).add_app(body.input, body.country)
+    except AppStoreInputError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, str(exc)) from exc
+    scheduler = _appstore_scheduler(request)
+    if scheduler is not None:
+        scheduler.reload_jobs()
+    return app
+
+
+@router.post("/appstore/apps/remove")
+def appstore_remove(app_id: str, request: Request):
+    service = _appstore_service(request)
+    if not service.get_app(app_id):
+        raise HTTPException(404, f"App Store app not found: {app_id}")
+    service.remove_app(app_id)
+    scheduler = _appstore_scheduler(request)
+    if scheduler is not None:
+        scheduler.reload_jobs()
+    return {"removed": True, "app_id": app_id}
+
+
+@router.post("/appstore/apps/register")
+def appstore_register(app_id: str, request: Request):
+    try:
+        return _appstore_service(request).sync_to_registry(app_id)
+    except Exception as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.get("/appstore/overview")
+def appstore_overview(request: Request, window: str = "1h"):
+    try:
+        data = _appstore_service(request).build_overview(window)
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+    scheduler = _appstore_scheduler(request)
+    data["refresh_seconds"] = 10
+    data["collection_seconds"] = 30
+    data["scheduler"] = {
+        "running": bool(scheduler and scheduler.scheduler.running),
+        "next_run_at": None,
+    }
+    return data
 
 
 # --- HITL ---

@@ -13,6 +13,8 @@
 
 - 📦 **GitHub Release** — 对手发了什么新版本、几时发的、发了什么
 - 💰 **电商价格** — 竞品 SKU 有没有偷偷调价
+- 🧾 **商品 Feed / JSON-LD** — 官方目录、商品详情页结构化价格
+- 🗺️ **Sitemap** — 发现商品详情页 URL，再进入结构化解析
 - ⭐ **App Store 评分** — 用户口碑有没有崩
 
 发现异常 → 走人类确认 → 推送飞书/钉钉 → 留下结构化报告 → 记入成功率评估。
@@ -55,9 +57,10 @@ python main.py --repo "facebook/react" --check
     ┌──────────▼──────────┐        ┌──────────▼──────────┐
     │   tools/ (确定性)    │        │  collectors/ (策略)  │
     │  collect / baseline │        │  github / ecommerce │
-    │  alert / report     │        │  appstore / demo    │
-    │  eval / registry    │        └──────────┬──────────┘
-    │  notifier (仅内部)  │                   │ tenacity 重试×3
+    │  alert / report     │        │  feed / jsonld      │
+    │  eval / registry    │        │  sitemap / appstore │
+    │  notifier (仅内部)  │        └──────────┬──────────┘
+    │                     │                   │ tenacity 重试×3
     └──────────┬──────────┘                   │    签名每次重试刷新
                │                              │
     ┌──────────▼──────────────────────────────▼──────────┐
@@ -116,9 +119,13 @@ python main.py --task "检查 facebook/react 和 P1001 的价格" --check
 python main.py --repo "facebook/react" --check --approval-timeout 60
 
 # 定时巡检（APScheduler）—— 基于产品注册表
-# 先注册要监控的产品（source: github / ecommerce_demo / ecommerce_http / appstore）
+# 先注册要监控的产品
+# source: github / ecommerce_demo / ecommerce_http / ecommerce_feed /
+#         ecommerce_jsonld / appstore
 python main.py --register "github:facebook/react" github latest_version --product-args '{"owner": "facebook", "repo": "react"}'
 python main.py --register "ecommerce:P1001" ecommerce_demo price
+python main.py --register "ecommerce:P1001" ecommerce_feed price --product-args '{"sku": "P1001", "feed_url": "https://shop.example/feed.csv"}'
+python main.py --register "ecommerce:P1001" ecommerce_jsonld price --product-args '{"url": "https://shop.example/p/1001", "sku": "P1001"}'
 
 # 查看 / 暂停监控
 python main.py --list-products
@@ -134,7 +141,7 @@ python main.py --schedule --interval-minutes 10 --start-now
 # 从每天 09:00 起每小时巡检一次
 python main.py --schedule --interval-minutes 60 --start-at 09:00
 
-# Web 管理台（本地 127.0.0.1:8000）：看板/产品/告警/通知 + 浏览器内 HITL 确认
+# Web 管理台（本地 127.0.0.1:8000）：看板/产品/告警/通知/App Store + 浏览器内 HITL 确认
 python main.py --serve
 ```
 
@@ -142,20 +149,32 @@ python main.py --serve
 
 Web 管理台概览页的「定时巡检」面板可直接切换每日/间隔并保存；保存后写入 `scheduler_settings` 表并立即重建 Web 调度任务，`--serve` 启动时优先读取该表，CLI `--schedule` 不受影响。
 
+## ⭐ App Store 实时评分
+
+Web 管理台提供独立的 `/appstore` 页面，与 Agent 巡检链路分开运行：
+
+- 独立 App Store 应用清单；每个 active 应用由 Web 后台每 30 秒采集一次评分。
+- 原始 30 秒样本保留 24 小时，5 分钟聚合数据保留 30 天。
+- 页面每 10 秒轮询确定性 overview API；每个应用使用独立折线图，支持 `1h / 6h / 24h / 7d`，每个窗口最多返回 300 个点。
+- 可用数字 App ID 或 App Store 链接添加应用，并选择国家/地区 storefront。
+- 「加入注册表」是可选操作，会同步到 `monitored_products`；实时采集本身不依赖注册表。
+- 从实时清单「移除」是软删除：停止该应用的 30 秒任务并保留历史，不会移除 `monitored_products` 中的注册项。
+- 采集、聚合、查询、降采样和页面展示都不调用 Agent、LLM、prompt 或 Function Calling。
+
 ## 🧪 测试
 
 ```bash
-python -m pytest              # 66 项本地测试（临时 DB 隔离，~7s）
-python -m pytest -m network   # +2 项真实 API（GitHub / iTunes）
+python -m pytest              # 收集 170 项本地测试（另 8 项网络测试默认跳过）
+python -m pytest -m network   # 真实 API / Feed / Sitemap / JSON-LD
 ```
 
 网络测试默认跳过；HITL 用脚本化 fake LLM 跑**真实 langgraph 图**，零 API 成本。
 
-## 🗂️ 工具清单（15 个 LLM 可见 + 2 个仅内部）
+## 🗂️ 工具清单（19 个 LLM 可见 + 2 个仅内部）
 
 | 类别 | 工具 | LLM 可见 |
 | --- | --- | --- |
-| 采集 | `collect_latest_release` / `collect_product_price` / `collect_appstore_rating` | ✅ |
+| 采集 | `collect_latest_release` / `collect_product_price` / `collect_feed_price` / `collect_jsonld_price` / `discover_sitemap_urls` / `collect_appstore_rating` | ✅ |
 | 分析 | `get_baseline` / `compare_metrics` / `get_statistics` / `detect_outliers` / `predict_trend` | ✅ |
 | 告警 | `create_alert` / `check_duplicate_alert` | ✅ |
 | 通知 | `send_console_alert` / `send_webhook_alert` | ❌ 仅内部 |
@@ -175,31 +194,37 @@ python -m pytest -m network   # +2 项真实 API（GitHub / iTunes）
 | `eval_runs` | 每次运行的成败/延迟（成功率统计） |
 | `monitored_products` | 注册表：调度器监控哪些产品（source/args/metric） |
 | `notification_logs` | 通知审计：每次发送的 channel/success/error/message（可查成功率） |
+| `scheduler_settings` | Web 管理台保存的每日/间隔调度配置 |
+| `appstore_apps` | App Store 实时评分独立清单和最近采集状态 |
+| `appstore_rating_samples` | 30 秒原始评分样本（保留 24 小时） |
+| `appstore_rating_rollups` | 5 分钟评分聚合桶（保留 30 天） |
 
 ## 🧭 项目结构
 
 ```
 competitor-monitor/
 ├── main.py                  # 入口：手动 / 定时 / Web
-├── webapp/                  # Web 管理台（FastAPI 页面 + /api JSON + HITL 队列）
+├── webapp/                  # Web 管理台（FastAPI 页面 + /api JSON + HITL + App Store 调度）
+├── appstore_live/           # 实时评分服务（解析、采集编排、降采样、注册表同步）
 ├── config.py                # 集中配置（环境变量 + 默认值）
 ├── agent/                   # langgraph 图 + prompt
 │   ├── core.py              # Agent 类、HITL 门控、图节点、工具注册
 │   └── prompts.py           # 系统提示词（ReAct + 工具说明 + 输出格式）
-├── tools/                   # 15 个 LLM 可见 + 2 个仅内部工具
+├── tools/                   # 19 个 LLM 可见 + 2 个仅内部工具
 │   ├── helpers.py           # 共享 DB 单例
-│   ├── collector.py         # 采集工具
+│   ├── collector.py         # API / Demo 采集工具
+│   ├── product_web.py       # Feed / JSON-LD / Sitemap 工具
 │   ├── baseline.py          # 基线/比较/统计/离群/趋势
 │   ├── alert.py             # 告警创建+去重+升级
 │   ├── notifier.py          # 通知（仅内部，飞书/钉钉/console）
 │   ├── report.py            # Jinja2 报告渲染
 │   ├── eval.py              # 评估统计
 │   └── registry.py          # 产品注册表
-├── collectors/              # 采集器（策略模式）
-├── storage/                 # SQLite 封装（6 张表）
+├── collectors/              # GitHub / 电商 / Feed / JSON-LD / Sitemap / App Store
+├── storage/                 # SQLite 封装（10 张表）
 ├── scheduler/               # APScheduler
 ├── templates/               # Jinja2 报告模板（md + html）
-├── tests/                   # pytest（66 项）
+├── tests/                   # pytest（178 项：170 项本地 + 8 项网络测试）
 └── .github/workflows/       # GitHub Actions CI
 ```
 

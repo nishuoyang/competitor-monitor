@@ -9,7 +9,9 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from appstore_live.service import AppStoreLiveService
 from webapp import api, pages
+from webapp.appstore_scheduler import AppStoreLiveScheduler
 from webapp.hitl import PendingRegistry, TaskRunner
 
 BASE_DIR = Path(__file__).parent
@@ -18,26 +20,42 @@ BASE_DIR = Path(__file__).parent
 def create_app(scheduler_enabled: bool = True, timeout_minutes: int | None = None) -> FastAPI:
     registry = PendingRegistry(timeout_minutes=timeout_minutes)
     runner = TaskRunner(registry)
+    appstore_service = AppStoreLiveService()
+    appstore_scheduler = AppStoreLiveScheduler(appstore_service)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         registry.start_timeout_loop()
         scheduler = None
-        if scheduler_enabled:
-            from webapp.scheduler_web import start_scheduler
+        try:
+            if scheduler_enabled:
+                from webapp.scheduler_web import start_scheduler
 
-            scheduler = start_scheduler(app.state.runner)
-            app.state.scheduler = scheduler
-        yield
-        if scheduler is not None:
-            scheduler.shutdown(wait=False)
-            app.state.scheduler = None
-        registry.stop_timeout_loop()
+                scheduler = start_scheduler(app.state.runner)
+                app.state.scheduler = scheduler
+                app.state.appstore_scheduler = appstore_scheduler
+                appstore_scheduler.start()
+            yield
+        finally:
+            appstore_to_stop = app.state.appstore_scheduler
+            app.state.appstore_scheduler = None
+            try:
+                if appstore_to_stop is not None:
+                    appstore_to_stop.shutdown()
+            finally:
+                try:
+                    if scheduler is not None:
+                        scheduler.shutdown(wait=False)
+                finally:
+                    app.state.scheduler = None
+                    registry.stop_timeout_loop()
 
     app = FastAPI(title="competitor-monitor web console", lifespan=lifespan)
     app.state.registry = registry
     app.state.runner = runner
     app.state.scheduler = None
+    app.state.appstore_service = appstore_service
+    app.state.appstore_scheduler = None
     app.state.templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
     app.include_router(pages.router)

@@ -28,7 +28,10 @@ def test_pages_include_key_elements(client):
     assert "btn-check-all" in client.get("/").text
     assert "btn-save-schedule" in client.get("/").text
     assert "schedule-interval-minutes" in client.get("/").text
-    assert "products-tbody" in client.get("/products").text
+    products_page = client.get("/products").text
+    assert "products-tbody" in products_page
+    assert 'value="ecommerce_feed"' in products_page
+    assert 'value="ecommerce_jsonld"' in products_page
     assert "alerts-tbody" in client.get("/alerts").text
     assert "notifications-tbody" in client.get("/notifications").text
     assert "echarts.min.js" in client.get("/").text
@@ -312,3 +315,131 @@ def test_hitl_timeout_auto_rejects(client, no_webhook, tmp_db, monkeypatch):
     expired2 = client.app.state.registry.expire_overdue(now=datetime.now() + timedelta(minutes=60))
     assert len(expired) == 1 or len(expired2) == 1
     assert client.get("/api/hitl/pending").json()["pending"] == []
+
+
+def test_appstore_api_add_remove_and_overview(client, tmp_db, monkeypatch):
+    from collectors import appstore_collector as module
+
+    monkeypatch.setattr(
+        module.AppStoreCollector,
+        "_get_json",
+        lambda self, url: {
+            "results": [{
+                "averageUserRating": 4.2,
+                "userRatingCount": 100,
+                "trackName": "Demo App",
+                "artworkUrl100": "https://example.com/icon.jpg",
+            }]
+        },
+    )
+    r = client.post("/api/appstore/apps", json={"input": "123", "country": "cn"})
+    assert r.status_code == 200
+    assert client.post(
+        "/api/appstore/apps", json={"input": "not-an-id", "country": "cn"}
+    ).status_code == 400
+
+    apps = client.get("/api/appstore/apps").json()["apps"]
+    assert apps[0]["app_id"] == "123"
+    assert apps[0]["name"] == "Demo App"
+    assert apps[0]["rating"] == 4.2
+    assert apps[0]["rating_count"] == 100
+    assert apps[0]["registered"] is False
+    assert apps[0]["scheduler_running"] is False
+
+    overview = client.get("/api/appstore/overview", params={"window": "1h"}).json()
+    assert overview["apps"][0]["rating"] == 4.2
+
+    r = client.post("/api/appstore/apps/register", params={"app_id": "123"})
+    assert r.status_code == 200
+    assert tmp_db.list_products(active_only=False)[0]["product_id"] == "appstore:123"
+    apps = client.get("/api/appstore/apps").json()["apps"]
+    assert apps[0]["registered"] is True
+
+    r = client.post("/api/appstore/apps/remove", params={"app_id": "123"})
+    assert r.status_code == 200
+
+
+def test_appstore_remove_unknown_app_id_404(client):
+    r = client.post("/api/appstore/apps/remove", params={"app_id": "missing"})
+
+    assert r.status_code == 404
+    assert r.json()["detail"] == "App Store app not found: missing"
+
+
+def test_appstore_add_collector_failure_returns_502(client, monkeypatch):
+    from collectors import appstore_collector as module
+    from collectors.base import CollectorError
+
+    def fail_collect(self, app_id, country="cn"):
+        raise CollectorError("temporary upstream failure")
+
+    monkeypatch.setattr(module.AppStoreCollector, "collect", fail_collect)
+
+    r = client.post("/api/appstore/apps", json={"input": "123", "country": "cn"})
+
+    assert r.status_code == 502
+    assert r.json()["detail"] == "temporary upstream failure"
+
+
+def test_appstore_page_renders(client):
+    page = client.get("/appstore")
+
+    assert page.status_code == 200
+    assert "appstore-grid" in page.text
+    assert "appstore-window" in page.text
+    assert "btn-add-appstore" in page.text
+    assert "appstore.js" in page.text
+
+
+def test_create_app_scheduler_disabled_does_not_start_appstore_scheduler(
+    tmp_db, monkeypatch
+):
+    from webapp.appstore_scheduler import AppStoreLiveScheduler
+
+    started = []
+    monkeypatch.setattr(
+        AppStoreLiveScheduler,
+        "start",
+        lambda self: started.append(self),
+    )
+    monkeypatch.setattr(
+        "webapp.scheduler_web.start_scheduler",
+        lambda runner: pytest.fail("web scheduler should stay disabled"),
+    )
+
+    app = create_app(scheduler_enabled=False, timeout_minutes=5)
+    with TestClient(app):
+        assert app.state.scheduler is None
+        assert app.state.appstore_scheduler is None
+        assert started == []
+
+
+def test_appstore_scheduler_stops_after_test_client_exit(tmp_db, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        "webapp.scheduler_web.start_scheduler",
+        lambda runner: SimpleNamespace(shutdown=lambda wait=False: None),
+    )
+    before = {
+        thread.ident
+        for thread in threading.enumerate()
+        if thread.name.startswith("APScheduler")
+    }
+
+    app = create_app(scheduler_enabled=True, timeout_minutes=5)
+    with TestClient(app):
+        scheduler = app.state.appstore_scheduler
+        assert scheduler is not None
+        assert scheduler.scheduler.running is True
+        assert scheduler.scheduler.get_job("appstore-cleanup") is not None
+
+    after = {
+        thread.ident
+        for thread in threading.enumerate()
+        if thread.name.startswith("APScheduler")
+    }
+    assert scheduler.scheduler.running is False
+    assert scheduler.scheduler.get_jobs() == []
+    assert after <= before

@@ -59,7 +59,7 @@ DINGTALK_WEBHOOK_SECRET=SECxxxxxx
 ### 1.3 验证环境（30 秒）
 
 ```bash
-# 跑全部测试，看到 "64 passed" 说明环境没问题
+# 默认收集 170 项本地测试（另 8 项网络测试默认跳过）
 python -m pytest
 ```
 
@@ -155,6 +155,8 @@ python main.py --task "检查 SKU P1001 的价格（http 源，base_url 为 http
 #    product_id 格式: ecommerce:SKU编号
 python main.py --register "ecommerce:P1001" ecommerce_demo price
 python main.py --register "ecommerce:P1001" ecommerce_http price --product-args '{"base_url": "https://catalog.example.com/api", "sku": "P1001"}'
+python main.py --register "ecommerce:P1001" ecommerce_feed price --product-args '{"sku": "P1001", "feed_url": "https://shop.example/feed.csv"}'
+python main.py --register "ecommerce:P1001" ecommerce_jsonld price --product-args '{"url": "https://shop.example/p/1001", "sku": "P1001"}'
 ```
 
 ### 3.3 App Store 评分（用户口碑监控）⭐
@@ -234,7 +236,7 @@ python main.py --register "github:facebook/react" github latest_version --produc
 python main.py --serve
 ```
 
-打开浏览器访问 http://127.0.0.1:8000，四个页面：
+打开浏览器访问 http://127.0.0.1:8000，五个页面：
 
 | 页面 | 能做什么 |
 | --- | --- |
@@ -242,6 +244,7 @@ python main.py --serve
 | 📦 产品 | 注册 / 暂停 / 恢复产品；单产品「⚡ 巡检」；点「详情」看 30 天指标曲线（含基线虚线） |
 | 🔔 告警 | 筛选（级别/时间/产品）；**待确认区**：critical 告警点 approve（推送飞书/钉钉）或 reject |
 | 📮 通知 | 7 天发送成功率、按通道统计、每条发送记录（失败原因可见） |
+| ⭐ App Store | 独立实时评分清单；添加/移除应用；每应用折线图；可选加入 `monitored_products` |
 
 要点：
 
@@ -250,6 +253,28 @@ python main.py --serve
 - 网页里触发巡检后，运行结果看「告警」页和「通知」页；也可查 `data/monitor.db`
 - `--serve` 自带定时巡检（与 `--schedule` 同配置，支持每日 cron 或分钟间隔，详情见第 4 节），CLI 原有用法不受影响
 - 概览页「定时巡检」保存后立即重挂 APScheduler 任务，无需重启 Web 服务
+
+### App Store 实时评分（`/appstore`）
+
+操作路径：
+
+1. 运行 `python main.py --serve`，打开 http://127.0.0.1:8000/appstore。
+2. 点「添加应用」，输入 Apple 数字 App ID（如 `284882215`）或完整 App Store 链接（如 `https://apps.apple.com/cn/app/facebook/id284882215`）。
+3. 选择国家/地区 storefront，例如 `cn`、`us`、`jp`；保存时会先调用一次 iTunes Search API 校验并写入首个评分点，失败不会新增清单。
+4. 每个应用显示独立卡片和折线图。Web 后台每 30 秒采集一次，页面每 10 秒轮询一次；采集失败时保留旧曲线并显示异常状态。
+5. 点「加入注册表」可将 `appstore:{app_id}` 同步到 `monitored_products`，供通用定时巡检、告警和报告使用；该操作幂等，不会改变实时评分页的采集来源。
+6. 点「移除」会停止该应用的实时采集并保留历史曲线；它不会删除 `monitored_products` 中的注册项，也不会删除历史数据。需要停止通用巡检时，去「产品」页暂停对应产品。
+
+时间窗口含义：
+
+| 窗口 | 数据来源 | 说明 |
+| --- | --- | --- |
+| `1h` | 30 秒原始样本 | 查看最近 1 小时的短时波动 |
+| `6h` | 30 秒原始样本 | 查看最近 6 小时；数据过多时由后端降采样 |
+| `24h` | 5 分钟聚合桶 | 原始样本只保留 24 小时，24 小时视图读取聚合数据 |
+| `7d` | 5 分钟聚合桶 | 聚合数据保留 30 天，7 天视图再次降采样 |
+
+每个窗口、每个应用最多返回 300 个点。实时评分链路全部由确定性代码完成，不经过 Agent 或 LLM。
 
 ---
 
@@ -298,7 +323,7 @@ python -c "from tools.eval import eval_summary; print(eval_summary(7))"
 | GitHub 报 403 | 匿名调用超 60 次/小时 | `.env` 配 `GITHUB_TOKEN` |
 | 飞书 19021 | 群机器人被连续测试触发保护 | 冷却一小时；日常使用不会触发 |
 | 控制台中文乱码 | Windows 显示问题 | 看 `data/reports/` 里的文件（内容正常） |
-| 不知道产品该用什么 source | — | github / ecommerce_demo / ecommerce_http / appstore 四选一 |
+| 不知道产品该用什么 source | — | github / ecommerce_demo / ecommerce_http / ecommerce_feed / ecommerce_jsonld / appstore |
 
 ---
 

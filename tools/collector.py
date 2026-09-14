@@ -10,7 +10,7 @@ from storage.database import Database
 from tools import helpers
 
 
-def _store_observation(obs: dict[str, Any], store: bool) -> dict[str, Any]:
+def store_observation(obs: dict[str, Any], store: bool) -> dict[str, Any]:
     """Persist an observation into raw_data when store=True."""
     if store:
         helpers.get_db().insert_raw(
@@ -38,7 +38,7 @@ def collect_latest_release(
         extras containing release_time, release_notes and html_url.
     """
     obs = create_collector("github").collect(owner=owner, repo=repo)
-    return _store_observation(obs, store)
+    return store_observation(obs, store)
 
 
 def collect_product_price(
@@ -70,7 +70,7 @@ def collect_product_price(
         obs = create_collector("ecommerce_http").collect(base_url=base_url or "", sku=sku)
     else:
         raise CollectorError(f"Unknown price source: {source!r}")
-    return _store_observation(obs, store)
+    return store_observation(obs, store)
 
 
 def collect_appstore_rating(app_id: str, country: str = "cn", store: bool = True) -> dict[str, Any]:
@@ -90,7 +90,7 @@ def collect_appstore_rating(app_id: str, country: str = "cn", store: bool = True
         rating_count and app_name.
     """
     obs = create_collector("appstore").collect(app_id=app_id, country=country)
-    return _store_observation(obs, store)
+    return store_observation(obs, store)
 
 
 # --- registrations -------------------------------------------------------
