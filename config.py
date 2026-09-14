@@ -56,3 +56,16 @@ WEB_HOST: str = os.getenv("WEB_HOST", "127.0.0.1")
 WEB_PORT: int = int(os.getenv("WEB_PORT", "8000"))
 # Critical alerts awaiting human confirmation auto-reject after this many minutes.
 HITL_TIMEOUT_MINUTES: int = int(os.getenv("HITL_TIMEOUT_MINUTES", "30"))
+
+# --- Alert explanation ---
+# 1 = explain every alert that is actually pushed (facts + inference).
+# 0 disables the explain node entirely (cost kill switch).
+EXPLAIN_ENABLED: bool = os.getenv("EXPLAIN_ENABLED", "1") == "1"
+# Empty = external search disabled. See explain/search.py for the provider
+# interface; registering a provider is a one-line change.
+EXPLAIN_SEARCH_PROVIDER: str = os.getenv("EXPLAIN_SEARCH_PROVIDER", "")
+EXPLAIN_SEARCH_API_KEY: str = os.getenv("EXPLAIN_SEARCH_API_KEY", "")
+
+# --- Notification audit ---
+# notification_logs.message is truncated to this length before insert.
+NOTIFICATION_MESSAGE_MAX: int = 2000

@@ -51,11 +51,14 @@ CREATE INDEX IF NOT EXISTS idx_alerts_product_time
 CREATE TABLE IF NOT EXISTS eval_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task TEXT NOT NULL,                -- task message (hashable task identity)
-    success INTEGER NOT NULL,          -- 1 = completed, 0 = failed/errored
+    success INTEGER NOT NULL,          -- 1 = completed without raising
     error TEXT,                        -- error message when failed
     tool_calls INTEGER NOT NULL,       -- number of tool calls in the run
     latency_ms INTEGER NOT NULL,       -- wall-clock run duration
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    product_id TEXT,                   -- which monitored product this run covered
+    collection_ok INTEGER,             -- 1 = at least one collect_* succeeded, 0 = all failed, NULL = n/a
+    error_summary TEXT                 -- first collection/execution error text
 );
 CREATE INDEX IF NOT EXISTS idx_eval_runs_created
     ON eval_runs(created_at);
@@ -129,6 +132,17 @@ CREATE TABLE IF NOT EXISTS appstore_rating_rollups (
     sample_count INTEGER NOT NULL,
     PRIMARY KEY (app_id, bucket_start)
 );
+
+CREATE TABLE IF NOT EXISTS alert_explanations (
+    alert_id INTEGER PRIMARY KEY,
+    facts TEXT NOT NULL,        -- JSON array of {text, evidence_index}
+    inference TEXT NOT NULL,
+    sources TEXT NOT NULL,      -- JSON array of {title, url}
+    search_query TEXT,
+    search_used INTEGER NOT NULL DEFAULT 0,
+    model TEXT,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -146,7 +160,25 @@ class Database:
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         self._conn.executescript(_SCHEMA)
+        self._migrate()
         self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Additive migrations for schema changes on pre-existing databases.
+
+        CREATE TABLE IF NOT EXISTS never adds columns to an existing table,
+        so new eval_runs columns must be added explicitly.
+        """
+        cols = {
+            r["name"] for r in self._conn.execute("PRAGMA table_info(eval_runs)")
+        }
+        for name, ddl in (
+            ("product_id", "TEXT"),
+            ("collection_ok", "INTEGER"),
+            ("error_summary", "TEXT"),
+        ):
+            if name not in cols:
+                self._conn.execute(f"ALTER TABLE eval_runs ADD COLUMN {name} {ddl}")
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         """Run a query; returns rows as dicts."""
@@ -295,11 +327,16 @@ class Database:
         error: str | None,
         tool_calls: int,
         latency_ms: int,
+        product_id: str | None = None,
+        collection_ok: bool | None = None,
+        error_summary: str | None = None,
     ) -> None:
         """Record one agent run for success-rate evaluation."""
         self.execute(
-            "INSERT INTO eval_runs (task, success, error, tool_calls, latency_ms, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO eval_runs "
+            "(task, success, error, tool_calls, latency_ms, created_at, "
+            "product_id, collection_ok, error_summary) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 task,
                 1 if success else 0,
@@ -307,6 +344,9 @@ class Database:
                 tool_calls,
                 latency_ms,
                 datetime.now().isoformat(timespec="seconds"),
+                product_id,
+                None if collection_ok is None else (1 if collection_ok else 0),
+                error_summary,
             ),
         )
 
@@ -322,6 +362,15 @@ class Database:
         by_success = {r["success"]: r for r in rows}
         total = sum(r["n"] for r in rows)
         success_n = by_success.get(1, {}).get("n", 0)
+        coll = self.execute(
+            "SELECT collection_ok, COUNT(*) AS n FROM eval_runs "
+            "WHERE created_at >= ? AND collection_ok IS NOT NULL "
+            "GROUP BY collection_ok",
+            (cutoff,),
+        )
+        coll_by = {r["collection_ok"]: r["n"] for r in coll}
+        coll_total = sum(coll_by.values())
+        coll_ok = coll_by.get(1, 0)
         return {
             "window_days": days,
             "total_runs": total,
@@ -329,7 +378,72 @@ class Database:
             "success_rate": round(success_n / total, 4) if total else None,
             "avg_latency_ms": round(by_success.get(1, {}).get("avg_ms", 0) or 0),
             "max_latency_ms": by_success.get(1, {}).get("max_ms") or 0,
+            "collection_runs": coll_total,
+            "collection_ok_runs": coll_ok,
+            "collection_rate": round(coll_ok / coll_total, 4) if coll_total else None,
         }
+
+    def recent_eval_runs(self, days: int = 7, limit: int = 20) -> list[dict[str, Any]]:
+        """Newest-first run records for the console's recent-checks panel."""
+        rows = self.execute(
+            "SELECT id, task, success, error, latency_ms, created_at, "
+            "product_id, collection_ok, error_summary FROM eval_runs "
+            "WHERE created_at >= ? ORDER BY id DESC LIMIT ?",
+            (_iso_days_ago(days), limit),
+        )
+        for r in rows:
+            if r["collection_ok"] is not None:
+                r["collection_ok"] = bool(r["collection_ok"])
+            r["success"] = bool(r["success"])
+        return rows
+
+    # --- alert explanations ---
+
+    def upsert_alert_explanation(
+        self,
+        alert_id: int,
+        facts: list[dict[str, Any]],
+        inference: str,
+        sources: list[dict[str, Any]],
+        search_query: str | None = None,
+        search_used: bool = False,
+        model: str | None = None,
+    ) -> None:
+        """Insert or replace the explanation attached to one alert."""
+        now = datetime.now().isoformat(timespec="seconds")
+        self.execute(
+            "INSERT INTO alert_explanations "
+            "(alert_id, facts, inference, sources, search_query, search_used, model, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (alert_id) DO UPDATE SET "
+            "facts = excluded.facts, inference = excluded.inference, "
+            "sources = excluded.sources, search_query = excluded.search_query, "
+            "search_used = excluded.search_used, model = excluded.model, "
+            "created_at = excluded.created_at",
+            (
+                alert_id,
+                json.dumps(facts, ensure_ascii=False),
+                inference,
+                json.dumps(sources, ensure_ascii=False),
+                search_query,
+                1 if search_used else 0,
+                model,
+                now,
+            ),
+        )
+
+    def get_alert_explanation(self, alert_id: int) -> dict[str, Any] | None:
+        """Return the explanation for one alert, or None when absent."""
+        rows = self.execute(
+            "SELECT * FROM alert_explanations WHERE alert_id = ?", (alert_id,)
+        )
+        if not rows:
+            return None
+        row = rows[0]
+        row["facts"] = json.loads(row["facts"] or "[]")
+        row["sources"] = json.loads(row["sources"] or "[]")
+        row["search_used"] = bool(row["search_used"])
+        return row
 
     # --- notification_logs ---
 
@@ -353,7 +467,7 @@ class Database:
                 channel,
                 1 if success else 0,
                 error,
-                message[:500] if message else None,
+                message[: config.NOTIFICATION_MESSAGE_MAX] if message else None,
                 datetime.now().isoformat(timespec="seconds"),
             ),
         )

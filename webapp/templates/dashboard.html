@@ -44,9 +44,18 @@
     <tbody id="recent-alerts"></tbody>
   </table>
 </div>
+<div class="panel">
+  <h2>最近巡检</h2>
+  <table class="table">
+    <thead>
+      <tr><th>时间</th><th>产品</th><th>结果</th><th>耗时</th><th>说明</th></tr>
+    </thead>
+    <tbody id="recent-checks"></tbody>
+  </table>
+</div>
 {% endblock %}
 {% block scripts %}
-<script src="/static/vendor/echarts.min.js"></script>
-<script src="/static/schedule.js"></script>
-<script src="/static/dashboard.js"></script>
+<script src="/static/vendor/echarts.min.js?v={{ asset_version }}"></script>
+<script src="/static/schedule.js?v={{ asset_version }}"></script>
+<script src="/static/dashboard.js?v={{ asset_version }}"></script>
 {% endblock %}

@@ -29,6 +29,6 @@
 <div id="appstore-grid" class="appstore-grid"></div>
 {% endblock %}
 {% block scripts %}
-<script src="/static/vendor/echarts.min.js"></script>
-<script src="/static/appstore.js"></script>
+<script src="/static/vendor/echarts.min.js?v={{ asset_version }}"></script>
+<script src="/static/appstore.js?v={{ asset_version }}"></script>
 {% endblock %}

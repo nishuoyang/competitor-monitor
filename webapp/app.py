@@ -17,6 +17,20 @@ from webapp.hitl import PendingRegistry, TaskRunner
 BASE_DIR = Path(__file__).parent
 
 
+def _asset_version(static_dir: Path) -> str:
+    """Cache-busting token derived from the newest static asset mtime.
+
+    Static files are served without Cache-Control, so a browser that already
+    loaded the page can keep running stale JS after a deploy. Appending this
+    token to asset URLs makes every change a new URL.
+    """
+    newest = 0.0
+    for path in static_dir.rglob("*"):
+        if path.is_file():
+            newest = max(newest, path.stat().st_mtime)
+    return str(int(newest)) if newest else "0"
+
+
 def create_app(scheduler_enabled: bool = True, timeout_minutes: int | None = None) -> FastAPI:
     registry = PendingRegistry(timeout_minutes=timeout_minutes)
     runner = TaskRunner(registry)
@@ -56,7 +70,9 @@ def create_app(scheduler_enabled: bool = True, timeout_minutes: int | None = Non
     app.state.scheduler = None
     app.state.appstore_service = appstore_service
     app.state.appstore_scheduler = None
-    app.state.templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+    templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+    templates.env.globals["asset_version"] = _asset_version(BASE_DIR / "static")
+    app.state.templates = templates
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
     app.include_router(pages.router)
     app.include_router(api.router)

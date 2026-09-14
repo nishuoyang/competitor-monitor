@@ -40,6 +40,8 @@ h1 { font-size: 20px; margin: 0; }
 .table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .table th, .table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
 .table th { color: var(--muted); font-weight: 600; font-size: 12px; }
+#recent-checks td { font-size: 13px; }
+#recent-checks td:last-child { max-width: 420px; overflow-wrap: anywhere; }
 .badge { padding: 2px 8px; border-radius: 10px; font-size: 12px; }
 .badge.critical { background: #fee2e2; color: var(--danger); }
 .badge.warning { background: #fef3c7; color: #b45309; }
@@ -53,6 +55,14 @@ input[type=time], input[type=number] { width: 180px; }
 .muted { color: var(--muted); font-size: 12px; }
 .detail-row td { background: #f8fafc; }
 .pending-item button { margin-left: 6px; }
+.pending-facts ul { margin: 4px 0 4px 18px; padding: 0; }
+.pending-facts li { margin: 2px 0; }
+.pending-inference { margin-top: 4px; }
+.pending-facts, .pending-inference {
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 
 .appstore-grid {
   display: grid;

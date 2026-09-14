@@ -62,6 +62,7 @@ class AppStoreCollector(Collector):
             "rating_count": results[0].get("userRatingCount"),
             "app_name": results[0].get("trackName"),
             "icon_url": results[0].get("artworkUrl100"),
+            "country": country,
         }
         return obs
 

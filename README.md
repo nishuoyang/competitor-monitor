@@ -46,8 +46,8 @@ python main.py --repo "facebook/react" --check
 ┌─────────────────────────────────────────────────────────────┐
 │                        agent/ (langgraph 图)                │
 │                                                             │
-│   fetch_analyze ──► 路由 ──► confirm (interrupt!) ──► notify │
-│      (LLM ReAct        │       ↑ 人类决定                │   │
+│   fetch_analyze ─► explain ─► 路由 ─► confirm ──► notify     │
+│      (LLM ReAct        │   ↑ 人类决定 (interrupt!)      │   │
 │       采集+建告警)      │       └ approve/reject         │   │
 │      ⚠️ 看不到通知工具  │                                  │   │
 │                        └─► notify ◄─ warning/info 直通   │   │
@@ -90,6 +90,12 @@ python main.py --repo "facebook/react" --check
 9. 复盘     eval_runs 记录       ← 成功率 / 延迟自动统计
 ```
 
+**告警原因说明**：图结构现在是
+`fetch_analyze → explain → route → confirm/notify → report`。`explain` 只处理会被推送
+的告警，证据来自 GitHub release notes 与 App Store 最新差评原文；外部搜索默认关闭，
+provider 注册在 `explain/search.py`。解释生成失败会降级为无解释，不影响告警送达；
+解释调用不挂任何 tools，输出只用于展示并随 HITL 与通知一起呈现。
+
 ## 🎯 设计亮点
 
 | 设计 | 为什么 |
@@ -106,6 +112,7 @@ python main.py --repo "facebook/react" --check
 | **双通道统计异常** | 阈值比较（`compare_metrics`）抓"幅度"，Isolation Forest（`detect_outliers`）抓"形状" |
 | **签名重试安全** | 飞书/钉钉签名在每次重试时重新生成，防止指数退避导致签名过期 |
 | **自我评估** | 每次运行自动落 `eval_runs`——成功率不靠 LLM 自评，靠客观完成信号 |
+| **采集结果单独计口径** | `success` 只表示流程未崩；`collection_ok` 单独记录"这次巡检是否真取到数据"，避免采集失败被算成成功、成功率虚高 |
 | **工具 docstring = 工具描述** | 注释即 Function Calling description，一处维护 |
 
 ## 🚀 使用
@@ -183,6 +190,8 @@ python -m pytest -m network   # 真实 API / Feed / Sitemap / JSON-LD
 | 注册表 | `register_product` / `list_products` / `unregister_product` | ✅ |
 
 > ⚠️ 通知工具（`send_console_alert` / `send_webhook_alert`）**故意不注册到 LLM 的 tools 列表**。LLM 看不到它们，所以不可能绕过 HITL 门控自行发通知。通知由 `_notify()` 节点直接调用 Python 函数完成。
+>
+> `explain` 节点生成解释时也不挂任何 tools；解释输出只用于展示，不进入任何判定分支。
 
 ## 🗄️ 数据（SQLite，`data/monitor.db`）
 
@@ -191,7 +200,7 @@ python -m pytest -m network   # 真实 API / Feed / Sitemap / JSON-LD
 | `raw_data` | 每次采集的原始观测（JSON value） |
 | `baselines` | 计算好的基线缓存（按 window_days） |
 | `alerts` | 告警（24h 去重键：product_id + alert_type；warning 重复自动升 critical；返回 `current_severity` 同步路由） |
-| `eval_runs` | 每次运行的成败/延迟（成功率统计） |
+| `eval_runs` | 每次运行的产品、成败/延迟、采集结果（`collection_ok`）与错误摘要（成功率统计） |
 | `monitored_products` | 注册表：调度器监控哪些产品（source/args/metric） |
 | `notification_logs` | 通知审计：每次发送的 channel/success/error/message（可查成功率） |
 | `scheduler_settings` | Web 管理台保存的每日/间隔调度配置 |

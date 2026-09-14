@@ -31,6 +31,7 @@ class PendingRun:
     alerts: list[dict[str, Any]]
     created_at: datetime
     deadline: datetime
+    product_id: str | None = None
 
 
 class PendingRegistry:
@@ -42,7 +43,13 @@ class PendingRegistry:
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
-    def add(self, agent: Any, task: str, alerts: list[dict[str, Any]]) -> PendingRun:
+    def add(
+        self,
+        agent: Any,
+        task: str,
+        alerts: list[dict[str, Any]],
+        product_id: str | None = None,
+    ) -> PendingRun:
         now = datetime.now()
         run = PendingRun(
             token=uuid.uuid4().hex,
@@ -51,6 +58,7 @@ class PendingRegistry:
             alerts=alerts,
             created_at=now,
             deadline=now + self._timeout,
+            product_id=product_id,
         )
         with self._lock:
             self._pending[run.token] = run
@@ -117,11 +125,11 @@ class TaskRunner:
         with self._lock:
             return self._running
 
-    def submit_check(self, task: str):
+    def submit_check(self, task: str, product_id: str | None = None):
         """异步提交一次巡检任务，返回 concurrent.futures.Future。"""
         with self._lock:
             self._running += 1
-        future = self._executor.submit(self._run_once, task)
+        future = self._executor.submit(self._run_once, task, product_id)
         future.add_done_callback(lambda f: self._finish(future))
         return future
 
@@ -133,9 +141,11 @@ class TaskRunner:
         except Exception as e:  # noqa: BLE001
             logger.error("Check task failed: %s", e)
 
-    def _run_once(self, task: str) -> list[dict[str, Any]]:
+    def _run_once(
+        self, task: str, product_id: str | None = None
+    ) -> list[dict[str, Any]]:
         agent = self._agent_factory()
-        _answer, pending = agent.run(task)
+        _answer, pending = agent.run(task, product_id=product_id)
         if pending:
-            self.registry.add(agent, task, pending)
+            self.registry.add(agent, task, pending, product_id=product_id)
         return pending

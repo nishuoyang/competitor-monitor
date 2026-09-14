@@ -1,0 +1,52 @@
+{
+  "feed": {
+    "entry": [
+      {
+        "id": {
+          "label": "https://itunes.apple.com/cn/app/id284882215"
+        },
+        "title": {
+          "label": "Facebook"
+        }
+      },
+      {
+        "title": {
+          "label": "登录一直失败"
+        },
+        "content": {
+          "label": "更新后完全登录不上，一直转圈。"
+        },
+        "im:rating": {
+          "label": "1"
+        },
+        "author": {
+          "name": {
+            "label": "user_a"
+          }
+        },
+        "updated": {
+          "label": "2026-09-13T10:00:00-07:00"
+        }
+      },
+      {
+        "title": {
+          "label": "还行"
+        },
+        "content": {
+          "label": "功能还可以。"
+        },
+        "im:rating": {
+          "label": "5"
+        },
+        "author": {
+          "name": {
+            "label": "user_b"
+          }
+        },
+        "updated": {
+          "label": "2026-09-12T10:00:00-07:00"
+        }
+      }
+    ]
+  }
+}

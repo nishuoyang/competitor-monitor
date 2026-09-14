@@ -15,18 +15,48 @@ from agent.core import Agent
 
 
 class ScriptedClient:
-    """Fake OpenAI client replaying a fixed script of tool calls."""
+    """Fake OpenAI client replaying a fixed script of tool calls.
 
-    def __init__(self, alert_args_list: list[dict] | None):
+    Calls that carry ``tools=`` are ReAct steps and consume ``script``;
+    calls without ``tools`` are explanation calls and consume
+    ``explain_responses``.
+    """
+
+    def __init__(
+        self,
+        alert_args_list: list[dict] | None,
+        explain_responses: list[str] | None = None,
+    ):
         self.script = []
         for args in (alert_args_list or []):
             self.script.append({"name": "create_alert", "args": args})
+        self.explain_responses = list(explain_responses or [])
+        self.calls = []
 
     class _Completions:
         def __init__(self, owner: "ScriptedClient"):
             self.owner = owner
 
         def create(self, **kwargs):
+            self.owner.calls.append(kwargs)
+            if "tools" not in kwargs:
+                content = (
+                    self.owner.explain_responses.pop(0)
+                    if self.owner.explain_responses
+                    else '{"facts": [], "inference": "", "search_query": ""}'
+                )
+                msg = types.SimpleNamespace(
+                    tool_calls=None,
+                    content=content,
+                    model_dump=lambda: {
+                        "role": "assistant",
+                        "content": content,
+                        "tool_calls": None,
+                    },
+                )
+                return types.SimpleNamespace(
+                    choices=[types.SimpleNamespace(message=msg)]
+                )
             if self.owner.script:
                 call = self.owner.script.pop(0)
                 msg = types.SimpleNamespace(
@@ -70,12 +100,15 @@ class ScriptedClient:
         return types.SimpleNamespace(completions=self._Completions(self))
 
 
-def build_agent(alert_args_list: list[dict] | None) -> Agent:
+def build_agent(
+    alert_args_list: list[dict] | None,
+    explain_responses: list[str] | None = None,
+) -> Agent:
     """Real Agent graph, but with the scripted client (no API key needed)."""
     agent = Agent.__new__(Agent)
     agent.model = "fake"
     agent.tools = []
-    agent.client = ScriptedClient(alert_args_list)
+    agent.client = ScriptedClient(alert_args_list, explain_responses)
     agent.approval_provider = None
     agent.graph = None  # lazy: compiled on first run with the current DB
     return agent

@@ -19,6 +19,9 @@ def record_run(
     error: str | None = None,
     tool_calls: int = 0,
     latency_ms: int = 0,
+    product_id: str | None = None,
+    collection_ok: bool | None = None,
+    error_summary: str | None = None,
 ) -> dict[str, Any]:
     """Record one agent run for success-rate evaluation.
 
@@ -28,12 +31,24 @@ def record_run(
         error: error message when failed (else None).
         tool_calls: number of tool calls executed.
         latency_ms: wall-clock duration.
+        product_id: monitored product covered by this run.
+        collection_ok: True when at least one collect_* call succeeded,
+            False when all failed, None when collection was not applicable.
+        error_summary: first collection or execution error text.
 
     Returns:
-        {"recorded": True, "task": task, "success": success}
+        {"recorded": True, "task": task, "success": success,
+         "collection_ok": collection_ok}
     """
-    helpers.get_db().insert_eval_run(task, success, error, tool_calls, latency_ms)
-    return {"recorded": True, "task": task, "success": success}
+    helpers.get_db().insert_eval_run(
+        task, success, error, tool_calls, latency_ms,
+        product_id=product_id, collection_ok=collection_ok,
+        error_summary=error_summary,
+    )
+    return {
+        "recorded": True, "task": task, "success": success,
+        "collection_ok": collection_ok,
+    }
 
 
 def eval_summary(days: int = 7) -> dict[str, Any]:

@@ -16,6 +16,22 @@ async function loadOverview() {
     "<tr><td>" + fmtTime(a.created_at) + "</td><td>" + esc(a.product_id) + "</td><td>" +
     esc(a.alert_type) + "</td><td>" + sevBadge(a.severity) + "</td><td>" + esc(a.detail) + "</td></tr>"
   ).join("");
+  renderChecks(d.recent_checks);
+}
+
+function checkResult(c) {
+  if (c.collection_ok === false) return '<span class="badge critical">采集失败</span>';
+  if (c.success === false) return '<span class="badge critical">异常</span>';
+  if (c.collection_ok === true) return '<span class="badge info">正常</span>';
+  return '<span class="badge warning">未判定</span>';
+}
+
+function renderChecks(checks) {
+  document.getElementById("recent-checks").innerHTML = (checks || []).map(c =>
+    "<tr><td>" + fmtTime(c.created_at) + "</td><td>" + esc(c.product_id || "-") +
+    "</td><td>" + checkResult(c) + "</td><td>" + (c.latency_ms || 0) + " ms</td><td>" +
+    esc(c.error_summary || c.error || "") + "</td></tr>"
+  ).join("");
 }
 
 async function loadChart() {
@@ -50,8 +66,16 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const r = await api("/api/check-all", { method: "POST" });
       btn.textContent = "已提交 " + r.submitted + " 个巡检";
+      // 巡检在后台线程池里跑，轮询到 running 归零再刷新面板
+      for (let i = 0; i < 40; i++) {
+        await new Promise(res => setTimeout(res, 3000));
+        const d = await api("/api/overview");
+        renderChecks(d.recent_checks);
+        if (!d.running) break;
+      }
     } catch (e) { alert("触发失败: " + e.message); }
-    setTimeout(() => { btn.disabled = false; btn.textContent = "⚡ 立即巡检全部"; }, 3000);
+    btn.disabled = false;
+    btn.textContent = "⚡ 立即巡检全部";
   });
   window.addEventListener("resize", () => overviewChart && overviewChart.resize());
 });

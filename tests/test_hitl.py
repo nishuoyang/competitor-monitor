@@ -16,7 +16,7 @@ class FakeAgent:
         self._pending = pending or []
         self.decisions: list[bool] = []
 
-    def run(self, task: str):
+    def run(self, task: str, product_id: str | None = None):
         return "【检查报告】完成", self._pending
 
     def resume(self, decision: bool) -> str:

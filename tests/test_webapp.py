@@ -146,9 +146,16 @@ def test_series_returns_points_and_baseline(client, tmp_db):
     client.post("/api/products", json={
         "product_id": "ecommerce:P1", "source": "ecommerce_demo", "metric": "price",
     })
+    from datetime import datetime, timedelta
+
     from tools.helpers import get_db
-    get_db().insert_raw("ecommerce:P1", "price", 50.0, "2026-08-29T09:00:00")
-    get_db().insert_raw("ecommerce:P1", "price", 55.0, "2026-08-30T09:00:00")
+    # Relative timestamps: fixed dates drift out of the days=30 window below.
+    ts = [
+        (datetime.now() - timedelta(days=2)).isoformat(timespec="seconds"),
+        (datetime.now() - timedelta(days=1)).isoformat(timespec="seconds"),
+    ]
+    get_db().insert_raw("ecommerce:P1", "price", 50.0, ts[0])
+    get_db().insert_raw("ecommerce:P1", "price", 55.0, ts[1])
     d = client.get("/api/products/series", params={
         "product_id": "ecommerce:P1", "days": 30,
     }).json()
@@ -443,3 +450,88 @@ def test_appstore_scheduler_stops_after_test_client_exit(tmp_db, monkeypatch):
     assert scheduler.scheduler.running is False
     assert scheduler.scheduler.get_jobs() == []
     assert after <= before
+
+
+def test_hitl_pending_includes_explanation(client, tmp_db):
+    """待确认队列必须把解释透出给前端。"""
+    import time
+
+    alerts = [{
+        "product_id": "github:facebook/react",
+        "severity": "critical",
+        "detail": "版本回滚",
+        "alert_id": 77,
+        "suppressed": False,
+        "escalated": False,
+        "explanation": {
+            "facts": [{"text": "版本回退", "evidence_index": 0}],
+            "inference": "可能因线上事故回滚",
+            "sources": [],
+        },
+    }]
+
+    class _StubAgent:
+        def run(self, task, product_id=None):
+            return "报告", alerts
+
+        def resume(self, decision):
+            return "报告"
+
+    client.app.state.runner._agent_factory = lambda: _StubAgent()
+    client.post("/api/products", json={
+        "product_id": "ecommerce:H1", "source": "ecommerce_demo", "metric": "price",
+    })
+    client.post("/api/products/check", params={"product_id": "ecommerce:H1"})
+
+    pend = []
+    for _ in range(100):
+        pend = client.get("/api/hitl/pending").json()["pending"]
+        if pend:
+            break
+        time.sleep(0.1)
+    assert pend, "巡检应进入 HITL 队列"
+    assert pend[0]["alerts"][0]["explanation"]["inference"] == "可能因线上事故回滚"
+
+
+def test_overview_exposes_recent_checks(client, tmp_db):
+    tmp_db.insert_eval_run(
+        "task", True, None, 0, 1234, product_id="github:a/b",
+        collection_ok=False, error_summary="SSL CERTIFICATE_VERIFY_FAILED",
+    )
+    d = client.get("/api/overview").json()
+    checks = d["recent_checks"]
+    assert checks[0]["product_id"] == "github:a/b"
+    assert checks[0]["collection_ok"] is False
+    assert "CERTIFICATE_VERIFY_FAILED" in checks[0]["error_summary"]
+    assert checks[0]["latency_ms"] == 1234
+
+
+def test_submit_check_passes_product_id(client, tmp_db):
+    """立即巡检必须把 product_id 传给 agent.run。"""
+    import time
+
+    seen = {}
+
+    class _StubAgent:
+        def run(self, task, product_id=None):
+            seen["product_id"] = product_id
+            return "报告", []
+
+    client.app.state.runner._agent_factory = lambda: _StubAgent()
+    client.post("/api/products", json={
+        "product_id": "ecommerce:H9", "source": "ecommerce_demo", "metric": "price",
+    })
+    client.post("/api/products/check", params={"product_id": "ecommerce:H9"})
+    for _ in range(100):
+        if seen:
+            break
+        time.sleep(0.05)
+    assert seen.get("product_id") == "ecommerce:H9"
+def test_static_assets_are_versioned(client, tmp_db):
+    """静态资源必须带非空版本戳，否则浏览器会继续跑上一次加载的旧 JS。"""
+    import re
+
+    html = client.get("/").text
+    versions = re.findall(r"/static/[^\"']+?\?v=([^\"'&]*)", html)
+    assert versions, "页面里应至少引用一个带版本戳的静态资源"
+    assert all(v.isdigit() and v != "0" for v in versions), versions

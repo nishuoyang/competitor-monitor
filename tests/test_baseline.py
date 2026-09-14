@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 from tools.baseline import (
     compare_metrics,
     compare_version_change,
@@ -11,6 +13,16 @@ from tools.baseline import (
     get_statistics,
     predict_trend,
 )
+
+
+def _days_ago(days: int) -> str:
+    """A timestamp `days` before now.
+
+    Window-based tests must not use hard-coded dates: these tests originally
+    used fixed 2026-08-xx literals, which silently fell outside the 30-day
+    query window once the calendar moved on.
+    """
+    return (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
 
 
 class TestCompareMetrics:
@@ -51,8 +63,8 @@ class TestCompareMetrics:
 
 
 def test_get_baseline_mean(tmp_db):
-    tmp_db.insert_raw("p", "price", 100.0, "2026-08-01T09:00:00")
-    tmp_db.insert_raw("p", "price", 102.0, "2026-08-02T09:00:00")
+    tmp_db.insert_raw("p", "price", 100.0, _days_ago(2))
+    tmp_db.insert_raw("p", "price", 102.0, _days_ago(1))
     b = get_baseline("p", "price", 30)
     assert b["baseline_value"] == 101.0
     assert b["data_points"] == 2
@@ -67,8 +79,9 @@ def test_get_baseline_no_data(tmp_db):
 
 
 def test_get_statistics(tmp_db):
+    ts = _days_ago(2)
     for v in (100.0, 102.0, 98.0, 105.0, 101.0):
-        tmp_db.insert_raw("p", "price", v, "2026-08-01T09:00:00")
+        tmp_db.insert_raw("p", "price", v, ts)
     s = get_statistics("p", "price", 30)
     assert s["mean"] == 101.2
     assert s["min"] == 98.0
@@ -76,7 +89,7 @@ def test_get_statistics(tmp_db):
 
 
 def test_detect_outliers_too_few_points(tmp_db):
-    tmp_db.insert_raw("p", "m", 1.0, "2026-08-01T09:00:00")
+    tmp_db.insert_raw("p", "m", 1.0, _days_ago(1))
     r = detect_outliers("p", "m", 30)
     assert r["fitted"] is False
     assert "10" in r["reason"]
@@ -122,7 +135,9 @@ def test_predict_trend_down(tmp_db):
 def test_predict_trend_up(tmp_db):
     from datetime import datetime, timedelta
 
-    base = datetime(2026, 7, 20)
+    # 相对基准，与 test_predict_trend_down 一致：写死的 2026-07-20 会随时间
+    # 滑出 30 天窗口，导致没有数据点、direction 变成 None。
+    base = datetime.now() - timedelta(days=15)
     for i in range(15):
         tmp_db.insert_raw("p", "price", 50 + i * 3,
                           (base + timedelta(days=i)).isoformat(timespec="seconds"))
@@ -132,7 +147,7 @@ def test_predict_trend_up(tmp_db):
 
 
 def test_predict_trend_too_few_points(tmp_db):
-    tmp_db.insert_raw("p", "m", 1.0, "2026-08-01T09:00:00")
+    tmp_db.insert_raw("p", "m", 1.0, _days_ago(1))
     r = predict_trend("p", "m", 30)
     assert r["fitted"] is False
     assert "3" in r["reason"]
@@ -167,27 +182,27 @@ class TestCompareVersions:
 class TestCompareVersionChange:
     def test_upgrade_detected(self, tmp_db):
         # current value already stored by collect_latest_release (store=True)
-        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.0", "2026-08-09T09:00:00")
-        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.2", "2026-08-23T09:00:00")
+        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.0", _days_ago(10))
+        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.2", _days_ago(1))
         r = compare_version_change("github:vercel/next.js", "latest_version", 30, "v16.3.2")
         assert r["change"] == "upgrade"
         assert r["previous"] == "v16.3.0"
 
     def test_repeat_same_version_not_flagged(self, tmp_db):
-        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.0", "2026-08-09T09:00:00")
-        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.2", "2026-08-21T09:00:00")
-        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.2", "2026-08-23T09:00:00")
+        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.0", _days_ago(10))
+        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.2", _days_ago(2))
+        tmp_db.insert_raw("github:vercel/next.js", "latest_version", "v16.3.2", _days_ago(1))
         r = compare_version_change("github:vercel/next.js", "latest_version", 30, "v16.3.2")
         assert r["change"] == "same"
 
     def test_rollback_detected(self, tmp_db):
-        tmp_db.insert_raw("github:facebook/react", "latest_version", "v19.0.0", "2026-08-01T09:00:00")
-        tmp_db.insert_raw("github:facebook/react", "latest_version", "v18.3.1", "2026-08-23T09:00:00")
+        tmp_db.insert_raw("github:facebook/react", "latest_version", "v19.0.0", _days_ago(10))
+        tmp_db.insert_raw("github:facebook/react", "latest_version", "v18.3.1", _days_ago(1))
         r = compare_version_change("github:facebook/react", "latest_version", 30, "v18.3.1")
         assert r["change"] == "downgrade"
 
     def test_first_observation(self, tmp_db):
-        tmp_db.insert_raw("github:foo/bar", "latest_version", "v1.0.0", "2026-08-23T09:00:00")
+        tmp_db.insert_raw("github:foo/bar", "latest_version", "v1.0.0", _days_ago(1))
         r = compare_version_change("github:foo/bar", "latest_version", 30, "v1.0.0")
         assert r["change"] == "first"
         assert r["previous"] is None

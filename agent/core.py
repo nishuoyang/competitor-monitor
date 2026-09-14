@@ -16,6 +16,7 @@ LLM 通过 OpenAI Function Calling 做决策与编排；所有精确逻辑
 from __future__ import annotations
 
 import json
+import sys
 import time
 from typing import Any, Callable, TypedDict
 
@@ -25,6 +26,10 @@ from openai import OpenAI
 
 import config
 from agent.prompts import SYSTEM_PROMPT
+from explain import generator as explain_generator
+from explain import render as explain_render
+from explain import search as explain_search
+from explain import signals as explain_signals
 from tools import alert as alert_tools
 from tools import baseline as baseline_tools
 from tools import collector as collector_tools
@@ -33,6 +38,7 @@ from tools import notifier as notifier_tools
 from tools import product_web as product_web_tools
 from tools import registry as registry_tools
 from tools import report as report_tools
+from tools.helpers import get_db
 
 MAX_STEPS = 15  # ReAct iterations per run, hard cap to bound cost
 
@@ -50,6 +56,7 @@ class AgentState(TypedDict, total=False):
     user_message: str
     messages: list[dict[str, Any]]  # OpenAI-style chat messages (full transcript)
     pending_alerts: list[dict[str, Any]]  # all alerts from this run; critical ones pause for HITL
+    explanations: dict[int, dict[str, Any]]  # alert_id -> explanation
     approval: str | None  # "approved" | "rejected" from the HITL gate
     final_answer: str
 
@@ -79,6 +86,45 @@ _TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
     "list_products": registry_tools.list_products,
     "unregister_product": registry_tools.unregister_product,
 }
+
+_COLLECT_TOOL_PREFIX = "collect_"
+_ERROR_SUMMARY_MAX = 500
+
+
+def _collection_outcome(
+    messages: list[dict[str, Any]],
+) -> tuple[bool | None, str | None]:
+    """Derive whether this run actually collected data, from the transcript.
+
+    Returns (None, None) when the run made no collect_* call at all — those
+    runs are excluded from the collection rate instead of being counted as
+    failures. A collect_* result carrying an "error" key counts as failed,
+    mirroring how _dispatch reports tool exceptions.
+    """
+    pending: dict[str, str] = {}
+    results: list[str | None] = []
+    for msg in messages:
+        if msg.get("role") == "assistant":
+            for call in msg.get("tool_calls") or []:
+                name = (call.get("function") or {}).get("name") or ""
+                if name.startswith(_COLLECT_TOOL_PREFIX):
+                    pending[call.get("id")] = name
+        elif msg.get("role") == "tool":
+            if pending.pop(msg.get("tool_call_id"), None) is None:
+                continue
+            try:
+                payload = json.loads(msg.get("content") or "{}")
+            except json.JSONDecodeError:
+                payload = {}
+            error = payload.get("error") if isinstance(payload, dict) else None
+            results.append(str(error) if error else None)
+
+    if not results:
+        return None, None
+    errors = [e for e in results if e]
+    if len(errors) == len(results):
+        return False, errors[0][:_ERROR_SUMMARY_MAX]
+    return True, None
 
 
 def _build_tools() -> list[dict[str, Any]]:
@@ -183,13 +229,15 @@ class Agent:
     def _build_graph(self) -> Any:
         g = StateGraph(AgentState)
         g.add_node("fetch_analyze", self._node_fetch_analyze)
+        g.add_node("explain", self._node_explain)
         g.add_node("confirm", self._node_confirm)
         g.add_node("notify", self._node_notify)
         g.add_node("report", self._node_report)
 
         g.add_edge(START, "fetch_analyze")
+        g.add_edge("fetch_analyze", "explain")
         g.add_conditional_edges(
-            "fetch_analyze",
+            "explain",
             self._route_after_fetch,
             {"confirm": "confirm", "notify": "notify"},
         )
@@ -308,6 +356,78 @@ class Agent:
 
         raise AgentError(f"Agent exceeded max steps ({MAX_STEPS}) without finishing")
 
+    def _node_explain(self, state: AgentState) -> AgentState:
+        """Attach a facts+inference explanation to every alert being pushed.
+
+        Best-effort by design: a function-calling-free LLM call that can only
+        produce display text. Any failure degrades to "no explanation" and
+        never blocks the alert itself.
+        """
+        if not config.EXPLAIN_ENABLED:
+            return {}
+        alerts = state.get("pending_alerts", [])
+        if not alerts:
+            return {}
+
+        # Pure dedup alerts are skipped by _node_notify, so explaining them is waste.
+        targets = [
+            alert
+            for alert in alerts
+            if isinstance(alert, dict)
+            and not (alert.get("suppressed") and not alert.get("escalated"))
+        ]
+        if not targets:
+            return {"explanations": {}}
+
+        messages = state.get("messages", [])
+        provider = None
+        try:
+            provider = explain_search.get_search_provider()
+        except Exception as e:  # noqa: BLE001 - search is optional
+            print(
+                f"[explain] search provider unavailable: "
+                f"{type(e).__name__}: {e}",
+                file=sys.stderr,
+            )
+
+        explanations: dict[int, dict[str, Any]] = {}
+        for alert in targets:
+            alert_id = alert.get("alert_id")
+            try:
+                evidence = explain_signals.collect_evidence(
+                    alert.get("product_id", ""), messages
+                )
+                if not evidence:
+                    continue
+                explanation = explain_generator.generate_explanation(
+                    alert=alert,
+                    evidence=evidence,
+                    client=self.client,
+                    model=self.model,
+                    search_provider=provider,
+                )
+            except Exception as e:  # noqa: BLE001 - never block the alert
+                print(
+                    f"[explain] skipped for {alert.get('product_id')}: "
+                    f"{type(e).__name__}: {e}",
+                    file=sys.stderr,
+                )
+                continue
+
+            alert["explanation"] = explanation
+            if isinstance(alert_id, int):
+                explanations[alert_id] = explanation
+                try:
+                    get_db().upsert_alert_explanation(
+                        alert_id=alert_id, **explanation
+                    )
+                except Exception as e:  # noqa: BLE001 - display must still work
+                    print(
+                        f"[explain] persist failed for #{alert_id}: {e}",
+                        file=sys.stderr,
+                    )
+        return {"pending_alerts": alerts, "explanations": explanations}
+
     def _node_confirm(self, state: AgentState) -> AgentState:
         """HITL gate: pause and ask the human (only reached for critical).
 
@@ -374,6 +494,10 @@ class Agent:
             parts.append("⚠️ [升级] 同类告警重复出现，已自动升级")
         if alert.get("suppressed"):
             parts.append("📋 此告警在去重窗口内已有记录")
+        block = explain_render.render_explanation(alert.get("explanation"))
+        if block:
+            parts.append("")
+            parts.append(block)
         parts.append(f"时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         message = "\n".join(parts)
 
@@ -388,7 +512,7 @@ class Agent:
                 channel=r.get("channel", "webhook"),
                 success=r.get("sent", False),
                 error=r.get("error"),
-                message=message[:500],
+                message=message,
             )
 
         # Fallback to console if all webhook channels failed
@@ -399,7 +523,7 @@ class Agent:
                 product_id=alert.get("product_id", ""),
                 channel="console",
                 success=True,
-                message=message[:500],
+                message=message,
             )
 
     def _dispatch(self, call: Any) -> str:
@@ -429,12 +553,15 @@ class Agent:
 
     # --- public API -------------------------------------------------------
 
-    def run(self, user_message: str) -> tuple[str, list[dict[str, Any]]]:
+    def run(
+        self, user_message: str, product_id: str | None = None
+    ) -> tuple[str, list[dict[str, Any]]]:
         """Start (or resume) a pipeline run.
 
         Args:
             user_message: the task for the agent. A paused run must be
                 continued through resume(), never by invoking run() again.
+            product_id: monitored product covered by this run, when known.
 
         Returns:
             (final_answer, pending_alerts) — pending_alerts is the list of
@@ -443,6 +570,7 @@ class Agent:
         """
         thread = self._thread_id(user_message)
         self._last_message = user_message
+        self._product_id = product_id
         config_dict = {"configurable": {"thread_id": thread}}
         start = time.monotonic()
         graph = self._ensure_graph()
@@ -457,6 +585,7 @@ class Agent:
                 success=False,
                 latency_ms=int((time.monotonic() - start) * 1000),
                 error=str(e),
+                product_id=product_id,
             )
             raise
         latency_ms = int((time.monotonic() - start) * 1000)
@@ -466,7 +595,11 @@ class Agent:
         if not interrupted:
             # Completed without a pause — record the eval signal now.
             self._record_eval(
-                task=user_message, success=True, latency_ms=latency_ms
+                task=user_message,
+                success=True,
+                latency_ms=latency_ms,
+                messages=result.get("messages") or [],
+                product_id=product_id,
             )
         alerts = result.get("pending_alerts", [])
         pending = [a for a in alerts if a.get("severity") == "critical"] if interrupted else []
@@ -492,19 +625,31 @@ class Agent:
             task=self._last_message,
             success=True,
             latency_ms=int((time.monotonic() - start) * 1000),
+            product_id=getattr(self, "_product_id", None),
+            messages=result.get("messages") or [],
         )
         return result.get("final_answer", "")
 
     def _record_eval(
-        self, task: str, success: bool, latency_ms: int, error: str | None = None
+        self,
+        task: str,
+        success: bool,
+        latency_ms: int,
+        error: str | None = None,
+        messages: list[dict[str, Any]] | None = None,
+        product_id: str | None = None,
     ) -> None:
         """Record one completed run for success-rate evaluation."""
+        collection_ok, error_summary = _collection_outcome(messages or [])
         eval_tools.record_run(
             task=task[:200],
             success=success,
             error=error,
             tool_calls=0,  # tool count tracked in _node_fetch_analyze
             latency_ms=latency_ms,
+            product_id=product_id,
+            collection_ok=collection_ok,
+            error_summary=error_summary,
         )
 
     @staticmethod

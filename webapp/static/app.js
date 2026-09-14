@@ -16,13 +16,27 @@ function sevBadge(s) {
   const m = { critical: "critical", warning: "warning", info: "info" };
   return '<span class="badge ' + (m[s] || "info") + '">' + esc(s) + "</span>";
 }
+function explanationHtml(exp) {
+  if (!exp) return "";
+  const facts = (exp.facts || []).filter(f => f && f.text);
+  let html = "";
+  if (facts.length) {
+    html += '<div class="pending-facts"><b>🔍 事实</b><ul>' +
+      facts.map(f => "<li>" + esc(f.text) + "</li>").join("") + "</ul></div>";
+  }
+  if (exp.inference) {
+    html += '<div class="pending-inference"><b>💡 推断（未经证实）</b><div>' +
+      esc(exp.inference) + "</div></div>";
+  }
+  return html;
+}
 function pendingHtml(pendings) {
   return (pendings || []).map(p =>
     p.alerts.map(a =>
       '<div class="pending-item">⚠️ <b>' + esc(a.product_id) + "</b> " + sevBadge(a.severity) +
-      " " + esc(a.detail) +
-      ' <button class="btn ok" onclick="decideHitl(\'' + p.token + "','approve')\">approve</button>" +
-      ' <button class="btn danger" onclick="decideHitl(\'' + p.token + "','reject')\">reject</button></div>"
+      " " + esc(a.detail) + explanationHtml(a.explanation) +
+      ' <button class="btn ok" onclick="decideHitl(\'' + p.token + '\',\'approve\')">approve</button>' +
+      ' <button class="btn danger" onclick="decideHitl(\'' + p.token + '\',\'reject\')">reject</button></div>'
     ).join("")
   ).join("");
 }

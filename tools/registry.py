@@ -12,6 +12,24 @@ from typing import Any
 from tools import helpers
 
 
+def _normalize_product_id(product_id: str, source: str) -> str:
+    """Canonicalise a registry product_id.
+
+    The github collector always emits ``github:owner/repo``. A registry row
+    registered as bare ``owner/repo`` therefore diverges from the raw_data /
+    alerts / notification history for the same repo, and shows up under a
+    different id in the console. Only the github case is rewritten — other
+    sources keep free-form ids because their grouping prefix cannot be
+    inferred from the id alone.
+    """
+    pid = (product_id or "").strip()
+    if not pid:
+        raise ValueError("product_id 不能为空")
+    if source == "github" and ":" not in pid:
+        return f"github:{pid}"
+    return pid
+
+
 def register_product(
     product_id: str,
     source: str,
@@ -36,6 +54,7 @@ def register_product(
     # Validate the source before persisting.
     create_collector(source)
 
+    product_id = _normalize_product_id(product_id, source)
     db = helpers.get_db()
     db.upsert_product(product_id, source, args or {}, metric)
     return {

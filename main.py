@@ -143,6 +143,23 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def format_cli_alert(alert: dict[str, Any]) -> str:
+    """Render one alert for the terminal HITL prompt."""
+    from explain.render import render_explanation
+
+    escalated_tag = " [升级]" if alert.get("escalated") else ""
+    lines = [
+        f"  product: {alert.get('product_id')}{escalated_tag}",
+        f"  detail : {alert.get('detail')}",
+        f"  alert  : #{alert.get('alert_id', '?')}",
+    ]
+    block = render_explanation(alert.get("explanation"))
+    if block:
+        lines.append("")
+        lines.extend(f"  {line}" if line else "" for line in block.split("\n"))
+    return "\n".join(lines)
+
+
 def main() -> int:
     args = parse_args()
 
@@ -291,11 +308,8 @@ def main() -> int:
                 print("\n" + "=" * 60)
                 print(f"[HITL] {len(alerts)} 条 Critical 告警待确认")
                 for i, alert in enumerate(alerts, 1):
-                    escalated_tag = " [升级]" if alert.get("escalated") else ""
                     print(f"  --- 告警 {i} ---")
-                    print(f"  product: {alert.get('product_id')}{escalated_tag}")
-                    print(f"  detail : {alert.get('detail')}")
-                    print(f"  alert  : #{alert.get('alert_id', '?')}")
+                    print(format_cli_alert(alert))
                 print("=" * 60)
 
                 return _prompt_for_approval(args.approval_timeout)

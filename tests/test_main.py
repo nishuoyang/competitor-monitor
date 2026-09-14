@@ -31,3 +31,35 @@ def test_cli_approval_accepts_immediate_approve():
     )
 
     assert decision == "approved"
+
+
+def test_format_cli_alert_includes_explanation():
+    from main import format_cli_alert
+
+    text = format_cli_alert({
+        "product_id": "github:facebook/react",
+        "severity": "critical",
+        "detail": "版本回滚",
+        "alert_id": 12,
+        "escalated": True,
+        "explanation": {
+            "facts": [{"text": "版本从 v19.2 回退到 v19.1", "evidence_index": 0}],
+            "inference": "可能因线上事故回滚",
+        },
+    })
+    assert "github:facebook/react" in text
+    assert "[升级]" in text
+    assert "🔍 事实" in text
+    assert "版本从 v19.2 回退到 v19.1" in text
+    assert "💡 推断（未经证实）" in text
+
+
+def test_format_cli_alert_without_explanation():
+    from main import format_cli_alert
+
+    text = format_cli_alert({
+        "product_id": "ecommerce:H1", "severity": "critical",
+        "detail": "价格暴跌", "alert_id": 3,
+    })
+    assert "价格暴跌" in text
+    assert "🔍 事实" not in text

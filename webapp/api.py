@@ -69,6 +69,7 @@ def overview(request: Request):
             "sent": notif.get("successful"),
         },
         "recent_alerts": recent,
+        "recent_checks": db.recent_eval_runs(days=7, limit=10),
         "running": _runner(request).running,
     }
 
@@ -159,7 +160,9 @@ def check_product(product_id: str, request: Request):
     row = _find_product(db, product_id)
     if not row:
         raise HTTPException(404, f"产品不存在: {product_id}")
-    _runner(request).submit_check(build_check_task(row))
+    _runner(request).submit_check(
+        build_check_task(row), product_id=row["product_id"]
+    )
     return {"submitted": True, "product_id": product_id}
 
 
@@ -167,7 +170,9 @@ def check_product(product_id: str, request: Request):
 def check_all(request: Request):
     products = get_db().list_products(active_only=True)
     for p in products:
-        _runner(request).submit_check(build_check_task(p))
+        _runner(request).submit_check(
+            build_check_task(p), product_id=p["product_id"]
+        )
     return {"submitted": len(products)}
 
 
