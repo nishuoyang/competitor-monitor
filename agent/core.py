@@ -16,6 +16,7 @@ LLM 通过 OpenAI Function Calling 做决策与编排；所有精确逻辑
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import time
 from typing import Any, Callable, TypedDict
@@ -40,9 +41,11 @@ from tools import registry as registry_tools
 from tools import report as report_tools
 from tools.helpers import get_db
 
+logger = logging.getLogger(__name__)
+
 MAX_STEPS = 15  # ReAct iterations per run, hard cap to bound cost
 
-THREAD_ID = "monitor-run"  # one checkpoint thread; HITL resumes on it
+THREAD_ID = "monitor-run"  # legacy constant, kept for external references
 THREAD_PREFIX = "monitor-run-"  # per-task thread ids
 
 
@@ -58,37 +61,48 @@ class AgentState(TypedDict, total=False):
     pending_alerts: list[dict[str, Any]]  # all alerts from this run; critical ones pause for HITL
     explanations: dict[int, dict[str, Any]]  # alert_id -> explanation
     approval: str | None  # "approved" | "rejected" from the HITL gate
+    decision_map: dict[str, str]  # P1-2: alert_id -> approve|reject (per-alert verdicts)
+    max_steps_exhausted: int  # P1-3: 1 when the ReAct cap was hit
     final_answer: str
 
 
-# Tool dispatch table: name -> callable with **kwargs.
-_TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = {
-    "collect_latest_release": collector_tools.collect_latest_release,
-    "collect_product_price": collector_tools.collect_product_price,
-    "collect_feed_price": product_web_tools.collect_feed_price,
-    "collect_jsonld_price": product_web_tools.collect_jsonld_price,
-    "discover_sitemap_urls": product_web_tools.discover_sitemap_urls,
-    "collect_appstore_rating": collector_tools.collect_appstore_rating,
-    "get_baseline": baseline_tools.get_baseline,
-    "compare_metrics": baseline_tools.compare_metrics,
-    "compare_version_change": baseline_tools.compare_version_change,
-    "get_statistics": baseline_tools.get_statistics,
-    "detect_outliers": baseline_tools.detect_outliers,
-    "predict_trend": baseline_tools.predict_trend,
-    "create_alert": alert_tools.create_alert,
-    "check_duplicate_alert": alert_tools.check_duplicate_alert,
-    # send_console_alert / send_webhook_alert are NOT registered here.
-    # They are internal-only — called directly by _notify(), never exposed
-    # to the LLM via Function Calling (prevents HITL bypass).
-    "generate_report": report_tools.generate_report,
-    "eval_summary": eval_tools.eval_summary,
-    "register_product": registry_tools.register_product,
-    "list_products": registry_tools.list_products,
-    "unregister_product": registry_tools.unregister_product,
-}
+# P1-4: 单一能力边界注册表。兼容层保留 _TOOL_FUNCTIONS 这个名字
+# （既有测试与文档引用它），但内容由注册表派生，不再是第二份手写分发表。
+# 通知工具在注册表里被结构性地标为 llm_visible=False，永远不进这张表。
+_REGISTRY = None
+
+
+def _registry():
+    global _REGISTRY
+    if _REGISTRY is None:
+        from tools.tool_registry import default_registry
+
+        _REGISTRY = default_registry()
+    return _REGISTRY
+
+
+_TOOL_FUNCTIONS: dict[str, Callable[..., Any]] = _registry().handlers()
 
 _COLLECT_TOOL_PREFIX = "collect_"
 _ERROR_SUMMARY_MAX = 500
+
+
+def _accumulate_usage(response: Any, metrics: dict[str, int]) -> None:
+    """P2-1: record real token usage when the provider reports it.
+
+    Fake/offline clients omit ``usage`` entirely, which correctly counts as
+    zero instead of a fabricated number.
+    """
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return
+
+    def value(name: str) -> int:
+        raw = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, 0)
+        return int(raw or 0)
+
+    metrics["prompt_tokens"] += value("prompt_tokens")
+    metrics["completion_tokens"] += value("completion_tokens")
 
 
 def _collection_outcome(
@@ -128,25 +142,12 @@ def _collection_outcome(
 
 
 def _build_tools() -> list[dict[str, Any]]:
-    """Merge tool specifications from all tool modules.
+    """LLM-visible schemas come from the single ToolRegistry (P1-4).
 
-    notifier_tools is intentionally excluded — notification tools must NOT
-    be visible to the LLM. The pipeline's notify node calls them directly
-    as Python functions, so the LLM can never bypass the HITL gate by
-    invoking send_webhook_alert on its own.
+    notify tools are registered with llm_visible=False, so they are excluded
+    structurally — not by remembering to omit a module from a tuple.
     """
-    specs: list[dict[str, Any]] = []
-    for module in (
-        collector_tools,
-        product_web_tools,
-        baseline_tools,
-        alert_tools,
-        report_tools,
-        eval_tools,
-        registry_tools,
-    ):
-        specs.extend(module.TOOL_SPECS)
-    return specs
+    return _registry().llm_specs()
 
 
 def build_task_message(repo: str | None, task: str | None) -> str:
@@ -286,32 +287,44 @@ class Agent:
         LLM-supplied one).
         """
         alerts: list[dict[str, Any]] = []
-        pending_args: dict[str, Any] | None = None
+        # P1-3: key by tool_call_id, not by "the last call seen". Parallel or
+        # out-of-order tool responses can no longer pair the wrong args.
+        pending: dict[str, dict[str, Any]] = {}
         for msg in messages:
             if msg.get("role") == "assistant":
                 for call in msg.get("tool_calls") or []:
-                    if call["function"]["name"] == "create_alert":
-                        try:
-                            args = json.loads(call["function"]["arguments"] or "{}")
-                        except json.JSONDecodeError:
-                            continue
-                        if args:
-                            pending_args = args
-            elif msg.get("role") == "tool" and pending_args is not None:
+                    function = call.get("function") or {}
+                    if function.get("name") != "create_alert":
+                        continue
+                    try:
+                        args = json.loads(function.get("arguments") or "{}")
+                    except json.JSONDecodeError:
+                        continue
+                    if args and call.get("id"):
+                        pending[call["id"]] = args
+            elif msg.get("role") == "tool":
+                call_id = msg.get("tool_call_id")
+                args = pending.pop(call_id, None)
+                if args is None:
+                    continue
                 try:
                     result = json.loads(msg.get("content") or "{}")
                 except json.JSONDecodeError:
                     result = {}
                 if isinstance(result, dict) and "alert_id" in result:
-                    alert = dict(pending_args)
+                    alert = dict(args)
                     alert["alert_id"] = result.get("alert_id")
                     alert["suppressed"] = result.get("suppressed", False)
                     alert["escalated"] = result.get("escalated", False)
-                    # Sync severity when escalated in the DB
+                    # P1-5: only the first escalation is re-notified.
+                    # Older transcript shapes without should_notify fall back
+                    # to the legacy "escalated means notify" behaviour.
+                    alert["should_notify"] = result.get(
+                        "should_notify", result.get("escalated", False)
+                    )
                     if result.get("escalated") and "current_severity" in result:
                         alert["severity"] = result["current_severity"]
                     alerts.append(alert)
-                    pending_args = None
         return alerts
 
     # --- nodes ------------------------------------------------------------
@@ -325,13 +338,16 @@ class Agent:
             {"role": "user", "content": state["user_message"]},
         ]
 
+        metrics = getattr(self, "_run_metrics", None)
         for _ in range(MAX_STEPS):
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=messages,
-                tools=self.tools,
+                tools=getattr(self, "tools", None) or _build_tools(),
                 max_tokens=config.OPENAI_MAX_TOKENS,
             )
+            if metrics is not None:
+                _accumulate_usage(response, metrics)
             message = response.choices[0].message
             tool_calls = message.tool_calls
 
@@ -342,6 +358,7 @@ class Agent:
                     "messages": messages,
                     "final_answer": message.content or "(agent returned empty answer)",
                     "pending_alerts": self._all_created_alerts(messages),
+                    "max_steps_exhausted": 0,
                 }
 
             messages.append(message.model_dump())
@@ -353,8 +370,22 @@ class Agent:
                         "content": self._dispatch(call),
                     }
                 )
+                if metrics is not None:
+                    metrics["tool_calls"] += 1
 
-        raise AgentError(f"Agent exceeded max steps ({MAX_STEPS}) without finishing")
+        # P1-3: exhausted steps is NOT a black hole. The alerts already in
+        # the DB still have to flow through notify/report; the run is marked
+        # failed afterwards so the anomaly is observable instead of silent.
+        logger.warning("ReAct hit MAX_STEPS=%d; finalizing with collected alerts", MAX_STEPS)
+        return {
+            "messages": messages,
+            "final_answer": (
+                f"（ReAct 达到 MAX_STEPS={MAX_STEPS} 上限，已按已采集结果收尾，"
+                "告警与报告仍按原路径处理）"
+            ),
+            "pending_alerts": self._all_created_alerts(messages),
+            "max_steps_exhausted": 1,
+        }
 
     def _node_explain(self, state: AgentState) -> AgentState:
         """Attach a facts+inference explanation to every alert being pushed.
@@ -437,7 +468,15 @@ class Agent:
         """
         alerts = state.get("pending_alerts", [])
         critical = [a for a in alerts if a.get("severity") == "critical"]
-        decision = interrupt(critical)  # True (approved) / False (rejected)
+        decision = interrupt(critical)  # bool (legacy) or structured dict (P1-2)
+        if isinstance(decision, dict):
+            batch = "approved" if decision.get("decision", "approve") != "reject" else "rejected"
+            raw = decision.get("alert_decisions") or {}
+            decision_map = {
+                str(k): ("approve" if str(v) == "approve" else "reject")
+                for k, v in raw.items()
+            }
+            return {"approval": batch, "decision_map": decision_map}
         return {"approval": "approved" if decision else "rejected"}
 
     def _node_notify(self, state: AgentState) -> AgentState:
@@ -450,20 +489,44 @@ class Agent:
         if not alerts:
             return {}
 
-        if state.get("approval") == "rejected":
-            ids = ", ".join(f"#{a.get('alert_id', '?')}" for a in alerts)
-            return {
-                "final_answer": (
-                    f"告警 {ids} 已创建，但被人工拒绝发送通知。"
-                )
-            }
-
+        approval = state.get("approval")
+        decision_map = state.get("decision_map") or {}
+        skipped: list[str] = []
+        sent = 0
         for alert in alerts:
-            # Skip suppressed alerts that were NOT escalated — already
-            # notified when the original alert was created.
-            if alert.get("suppressed") and not alert.get("escalated"):
+            # P1-5: a pure dedup is skipped; only the FIRST escalation is
+            # re-notified. Older transcript shapes fall back to `escalated`.
+            should_notify = alert.get("should_notify")
+            if should_notify is None:
+                should_notify = alert.get("escalated", False)
+            if alert.get("suppressed") and not should_notify:
+                continue
+
+            # P1-2: verdict is resolved PER ALERT. An explicit decision wins;
+            # otherwise only critical alerts inherit the batch rejection.
+            # warning/info are never blocked by a rejected critical in the
+            # same batch (they never went through the HITL gate at all).
+            explicit = decision_map.get(str(alert.get("alert_id")))
+            if explicit:
+                verdict = explicit
+            elif alert.get("severity") == "critical":
+                verdict = "reject" if approval == "rejected" else "approve"
+            else:
+                verdict = "approve"
+
+            if verdict != "approve":
+                skipped.append(f"#{alert.get('alert_id', '?')}")
                 continue
             self._notify(alert)
+            sent += 1
+
+        if skipped:
+            return {
+                "final_answer": (
+                    f"告警 {', '.join(skipped)} 已创建，但被人工拒绝发送通知；"
+                    f"同批其余 {sent} 条已按原路径处理。"
+                )
+            }
         return {}
 
     def _node_report(self, state: AgentState) -> AgentState:
@@ -540,16 +603,11 @@ class Agent:
                 ensure_ascii=False,
             )
 
-        func = _TOOL_FUNCTIONS.get(name)
-        if func is None:
-            return json.dumps({"error": f"Unknown tool: {name}"}, ensure_ascii=False)
-        try:
-            result = func(**args)
-            return json.dumps(result, ensure_ascii=False, default=str)
-        except Exception as e:  # keep loop alive: report, let agent decide
-            return json.dumps(
-                {"error": f"{type(e).__name__}: {e}"}, ensure_ascii=False
-            )
+        # P1-4: capability boundary (visibility / side effects / data marks)
+        # is enforced by the registry, not by a local whitelist.
+        registry = _registry()
+        result = registry.dispatch(name, args, run_id=getattr(self, "_run_id", None))
+        return json.dumps(result, ensure_ascii=False, default=str)
 
     # --- public API -------------------------------------------------------
 
@@ -568,9 +626,32 @@ class Agent:
             critical alerts when the run paused at the HITL gate; empty
             list when the run completed without pausing.
         """
-        thread = self._thread_id(user_message)
+        from tools.helpers import get_db
+        from tools.run_context import new_run_id, thread_id_for
+
+        # P1-3: one explicit run identity + one checkpoint thread per check.
+        # Never derive the thread from the task text: scheduled tasks repeat
+        # the same message every round.
+        run_id = new_run_id()
+        thread = thread_id_for(run_id)
+        self.run_id = run_id
+        self.thread_id = thread
         self._last_message = user_message
         self._product_id = product_id
+        self._run_metrics = {
+            "tool_calls": 0, "prompt_tokens": 0, "completion_tokens": 0,
+        }
+        self.tools = getattr(self, "tools", None) or _build_tools()
+
+        db = get_db()
+        try:
+            db.start_agent_run(
+                run_id=run_id, thread_id=thread, task=user_message,
+                product_id=product_id,
+            )
+        except Exception as exc:  # noqa: BLE001 — metrics must not break a run
+            logger.warning("agent_runs start record failed: %s", exc)
+
         config_dict = {"configurable": {"thread_id": thread}}
         start = time.monotonic()
         graph = self._ensure_graph()
@@ -579,55 +660,115 @@ class Agent:
                 {"user_message": user_message}, config=config_dict
             )
         except Exception as e:
-            # Failed run — record the failure signal, then re-raise.
+            latency_ms = int((time.monotonic() - start) * 1000)
             self._record_eval(
-                task=user_message,
-                success=False,
-                latency_ms=int((time.monotonic() - start) * 1000),
-                error=str(e),
-                product_id=product_id,
+                task=user_message, success=False, latency_ms=latency_ms,
+                error=str(e), product_id=product_id,
             )
+            try:
+                db.update_agent_run(run_id, status="failed", error=str(e),
+                                    latency_ms=latency_ms, **self._metric_fields())
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("agent_runs failure update failed: %s", exc)
             raise
         latency_ms = int((time.monotonic() - start) * 1000)
 
         checkpoint = self.graph.get_state(config_dict)
         interrupted = bool(checkpoint and checkpoint.next)
+        exhausted = int(result.get("max_steps_exhausted") or 0)
+        error = "MAX_STEPS exhausted" if exhausted else None
         if not interrupted:
             # Completed without a pause — record the eval signal now.
             self._record_eval(
-                task=user_message,
-                success=True,
-                latency_ms=latency_ms,
-                messages=result.get("messages") or [],
-                product_id=product_id,
+                task=user_message, success=not exhausted,
+                latency_ms=latency_ms, error=error,
+                messages=result.get("messages") or [], product_id=product_id,
             )
+        status = "paused" if interrupted else ("failed" if exhausted else "done")
+        try:
+            db.update_agent_run(
+                run_id, status=status, latency_ms=latency_ms,
+                max_steps_exhausted=exhausted, error=error,
+                **self._metric_fields(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("agent_runs update failed: %s", exc)
+        logger.info(
+            "run_complete run_id=%s status=%s tool_calls=%d "
+            "prompt_tokens=%d completion_tokens=%d latency_ms=%d",
+            run_id, status, self._run_metrics["tool_calls"],
+            self._run_metrics["prompt_tokens"],
+            self._run_metrics["completion_tokens"], latency_ms,
+        )
         alerts = result.get("pending_alerts", [])
         pending = [a for a in alerts if a.get("severity") == "critical"] if interrupted else []
         return result.get("final_answer", ""), pending
 
-    def resume(self, decision: bool) -> str:
-        """Resume the most recently paused run with the human's decision.
+    def _metric_fields(self) -> dict[str, int]:
+        metrics = getattr(self, "_run_metrics", {}) or {}
+        return {
+            "tool_calls": int(metrics.get("tool_calls", 0)),
+            "prompt_tokens": int(metrics.get("prompt_tokens", 0)),
+            "completion_tokens": int(metrics.get("completion_tokens", 0)),
+        }
+
+    def resume(
+        self,
+        decision: bool | dict[str, Any],
+        *,
+        thread_id: str | None = None,
+        task: str | None = None,
+    ) -> str:
+        """Resume a paused run with the human's decision.
 
         Args:
-            decision: True to approve (send the alert), False to reject.
+            decision: bool (legacy: True approves everything) or a structured
+                ``{"decision": "approve"|"reject", "alert_decisions": {...}}``
+                payload for per-alert verdicts (P1-2).
+            thread_id: explicit checkpoint key. Required when resuming after
+                a process restart — the new Agent instance has no
+                ``_last_message`` bound to the original run.
+            task: original task message, used for the eval record on a
+                restored run.
 
         Returns:
             The final answer of the completed run.
         """
-        thread = self._thread_id(self._last_message)
+        message = task if task is not None else getattr(self, "_last_message", "")
+        # P1-3: prefer the thread created by run(); the old message hash is
+        # only a fallback for externally constructed Agent instances.
+        thread = (
+            thread_id
+            or getattr(self, "thread_id", None)
+            or self._thread_id(message)
+        )
         start = time.monotonic()
         result = self._ensure_graph().invoke(
             Command(resume=decision),
             config={"configurable": {"thread_id": thread}},
         )
+        latency_ms = int((time.monotonic() - start) * 1000)
         # The run completed (or paused again): record the evaluation signal.
         self._record_eval(
-            task=self._last_message,
+            task=message or thread,
             success=True,
-            latency_ms=int((time.monotonic() - start) * 1000),
+            latency_ms=latency_ms,
             product_id=getattr(self, "_product_id", None),
             messages=result.get("messages") or [],
         )
+        run_id = getattr(self, "run_id", None)
+        if run_id:
+            approved = (
+                decision.get("decision", "approve") == "approve"
+                if isinstance(decision, dict) else bool(decision)
+            )
+            try:
+                get_db().update_agent_run(
+                    run_id, status="approved" if approved else "rejected",
+                    latency_ms=latency_ms,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("agent_runs resume update failed: %s", exc)
         return result.get("final_answer", "")
 
     def _record_eval(
@@ -639,17 +780,25 @@ class Agent:
         messages: list[dict[str, Any]] | None = None,
         product_id: str | None = None,
     ) -> None:
-        """Record one completed run for success-rate evaluation."""
+        """Record one completed run for success-rate evaluation (P2-1).
+
+        tool_calls / token usage are read from the counters accumulated in
+        _node_fetch_analyze — no longer hardcoded to zero.
+        """
         collection_ok, error_summary = _collection_outcome(messages or [])
+        metrics = self._metric_fields()
         eval_tools.record_run(
             task=task[:200],
             success=success,
             error=error,
-            tool_calls=0,  # tool count tracked in _node_fetch_analyze
+            tool_calls=metrics["tool_calls"],
             latency_ms=latency_ms,
             product_id=product_id,
             collection_ok=collection_ok,
             error_summary=error_summary,
+            run_id=getattr(self, "run_id", None),
+            prompt_tokens=metrics["prompt_tokens"],
+            completion_tokens=metrics["completion_tokens"],
         )
 
     @staticmethod

@@ -59,7 +59,7 @@ DINGTALK_WEBHOOK_SECRET=SECxxxxxx
 ### 1.3 验证环境（30 秒）
 
 ```bash
-# 默认收集 170 项本地测试（另 8 项网络测试默认跳过）
+# 默认 346 项本地测试通过（另 8 项网络测试默认跳过）
 python -m pytest
 ```
 
@@ -321,7 +321,7 @@ python -c "from tools.eval import eval_summary; print(eval_summary(7))"
 | `CERTIFICATE_VERIFY_FAILED` | 加速器（Steam++ 等）劫持 HTTPS | 退出加速器重试 |
 | `OPENAI_API_KEY is not set` | 没配 .env | `cp .env.example .env` 填 key |
 | GitHub 报 403 | 匿名调用超 60 次/小时 | `.env` 配 `GITHUB_TOKEN` |
-| 飞书 19021 | 群机器人被连续测试触发保护 | 冷却一小时；日常使用不会触发 |
+| 飞书 19021 | sign 未 URL 编码，base64 中的 `+` `/` `=` 被 query 解码篡改 | 已修：`quote(sign, safe='')`；不要误判为限流或风控 |
 | 控制台中文乱码 | Windows 显示问题 | 看 `data/reports/` 里的文件（内容正常） |
 | 不知道产品该用什么 source | — | github / ecommerce_demo / ecommerce_http / ecommerce_feed / ecommerce_jsonld / appstore |
 
@@ -359,4 +359,4 @@ python scripts/demo/demo_agent_pipeline.py   # 完整流水线 4 种场景（脚
 
 ---
 
-*写于 2026-08-07，对应 commit `b72b2f4` 之后的状态。*
+*最后核对：2026-09-15。项目当前状态与验证基线见 [project-overview.md](project-overview.md)。*

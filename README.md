@@ -1,9 +1,21 @@
 # 🤖 Competitor Monitor Agent
 
+[![CI](https://github.com/nishuoyang/competitor-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/nishuoyang/competitor-monitor/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![pytest](https://img.shields.io/badge/tests-pytest-blue.svg)](https://docs.pytest.org/)
+
 **多源竞品监控与异常告警 Agent** —— 让 LLM 当分析师，让代码当计算器。
 
 > 设计哲学：**LLM 只做决策和编排，所有精确计算和数据操作由确定性代码执行。**
 > 它会思考"该查什么、该比什么、该不该告警"，但永远不会自己算数学。
+
+![架构与能力边界](docs/assets/architecture.svg)
+
+> 新会话或项目新人先读 [docs/project-overview.md](docs/project-overview.md)，
+> 其中包含当前架构、运行方式、验证基线、完成度和已知限制。
+> 面试叙事与逐条可验证定位见 [docs/interview-talk.md](docs/interview-talk.md)，
+> 关键取舍见 [docs/adr/](docs/adr/0001-notification-tools-invisible-to-llm.md)。
 
 ---
 
@@ -21,9 +33,14 @@
 
 ## 🎬 一分钟体验
 
-```bash
-pip install -r requirements.txt && cp .env.example .env   # 填 OPENAI_API_KEY
+需要 **Python 3.11+**。依赖已锁定精确版本（含 pytest），干净 clone 三步即可验证：
 
+```bash
+# 若尚无虚拟环境：`python -m venv .venv` 并激活（Windows: .venv\Scripts\activate）
+pip install -r requirements.txt
+python -m pytest                                 # 全绿，零网络
+python main.py --serve                           # http://127.0.0.1:8000 出页面
+cp .env.example .env                             # 填 OPENAI_API_KEY 后跑真实巡检
 python main.py --repo "facebook/react" --check
 ```
 
@@ -70,6 +87,26 @@ python main.py --repo "facebook/react" --check
     └────────────────────────────────────────────────────┘
 ```
 
+### 能力边界与数据流（Mermaid）
+
+```mermaid
+flowchart LR
+  U[注册产品 / 定时触发] --> FA[fetch_analyze<br/>LLM 只做编排]
+  FA --> EX[explain<br/>facts + inference]
+  EX --> R{route<br/>确定性: 有 critical?}
+  R -->|是| C[confirm<br/>interrupt 暂停 HITL]
+  R -->|否| N[notify]
+  C -->|approve / 按告警粒度| N
+  C -->|reject| N
+  N --> REP[report<br/>reports 表 + /reports 预览]
+  FA -.可见工具仅 19 个.-> TR[ToolRegistry]
+  TR -.notify 结构性不可见.-> NOT[notifier<br/>仅内部直调]
+  N --> NOT
+  TR --> DB[(SQLite WAL<br/>18 张表)]
+  REP --> DB
+  NOT --> DB
+```
+
 ## 🔄 数据流（一次巡检的旅程）
 
 ```
@@ -114,13 +151,21 @@ provider 注册在 `explain/search.py`。解释生成失败会降级为无解释
 | **自我评估** | 每次运行自动落 `eval_runs`——成功率不靠 LLM 自评，靠客观完成信号 |
 | **采集结果单独计口径** | `success` 只表示流程未崩；`collection_ok` 单独记录"这次巡检是否真取到数据"，避免采集失败被算成成功、成功率虚高 |
 | **工具 docstring = 工具描述** | 注释即 Function Calling description，一处维护 |
+| **报告接回产品（P1-1）** | 产物不可见等于没做：稳定 ID + DB 索引 + `/reports` 列表与预览 + 本次/上次差异；HTML 预览用 `sandbox=""` iframe + CSP 隔离 |
+| **HITL 可恢复可审计（P1-2）** | pending 落库 + `thread_id` 恢复 checkpoint；决策卡显示倒计时/影响面/超时后果，按告警粒度审批；**拒 critical 不连坐同批 warning** |
+| **上下文相关转义（P1-6）** | 内联 `onclick` 全部改为 `data-action` 事件委托，产品 ID 走 `dataset`；HTML 转义与 JS 字符串转义不再混用 |
+| **能力边界注册表（P1-4）** | name / schema / handler / `side_effect_level` / `llm_visible` 一处声明；notify 结构性不可见、write 默认走 HITL、外部数据打隔离标记 —— **把隐性约定变成显式模型** |
+| **run 幂等（P1-3）** | 每次巡检独立 `run_id` + 独立 checkpoint；超步不再吞告警，状态可查可重放 |
+| **告警可信（P1-5）** | 去重单事务、升级只通知一次、坏数据入库前留痕拒收；EWMA 可选灰度，均值语义不动 |
+| **可观测与数据层（P2-1/2-2）** | 真实 tool_calls / token / 延迟 + `/healthz`；版本化迁移、WAL、批量查询消 N+1、点数上限与 TTL |
+| **调度可运维（P2-3）** | 显式 job_defaults、独立 trigger、错过触发留痕与补跑、CLI/Web 共用 HITL 策略 |
 
 ## 🚀 使用
 
 ```bash
 # 手动巡检
 python main.py --repo "facebook/react" --check
-python main.py --task "检查 facebook/react 和 P1001 的价格" --check
+python main.py --task "检查 facebook/react 和 P1001 的价格"   # --task 可单独使用
 
 # critical 告警确认超时（默认 120s，0=无限等）
 python main.py --repo "facebook/react" --check --approval-timeout 60
@@ -148,13 +193,21 @@ python main.py --schedule --interval-minutes 10 --start-now
 # 从每天 09:00 起每小时巡检一次
 python main.py --schedule --interval-minutes 60 --start-at 09:00
 
-# Web 管理台（本地 127.0.0.1:8000）：看板/产品/告警/通知/App Store + 浏览器内 HITL 确认
+# Web 管理台（本地 127.0.0.1:8000）：看板/产品/告警/报告/通知/App Store + 浏览器内 HITL 确认
 python main.py --serve
 ```
 
-**配置**（`.env`）：`OPENAI_API_KEY` 必填；`GITHUB_TOKEN` 建议（匿名 60 次/h）；`FLYBOOK_WEBHOOK_URL/SECRET`、`DINGTALK_WEBHOOK_URL/SECRET` 可选；`THRESHOLD_RATIO` 默认 0.1；`SCHEDULE_HOUR/MINUTE` 为定时锚点，`SCHEDULE_INTERVAL_MINUTES` 为 0 时保持每日一次，大于 0 时按 N 分钟循环。
+**配置**（`.env`）：`OPENAI_API_KEY` 必填；`GITHUB_TOKEN` 建议（匿名 60 次/h）；`FLYBOOK_WEBHOOK_URL/SECRET`、`DINGTALK_WEBHOOK_URL/SECRET` 可选；`THRESHOLD_RATIO` 默认 0.1；`SCHEDULE_HOUR/MINUTE` 为定时锚点，`SCHEDULE_INTERVAL_MINUTES` 为 0 时保持每日一次，大于 0 时按 N 分钟循环。非法数值会报出字段名（如 `配置项 SCHEDULE_HOUR 必须是整数`），不会裸崩。
+
+**安全默认值（P2-4）**：出站采集拒绝私网 / 回环 / 元数据 IP、禁重定向、2 MiB 响应上限；mock 价格服务默认只绑 `127.0.0.1`。Web 鉴权 / CSRF / 限流默认关闭以便本地演示，需要暴露到受信任网络时设 `WEB_AUTH_ENABLED=1`、`WEB_AUTH_TOKEN`、`WEB_CSRF_ENABLED=1`。
+
+**决策记录（ADR）**：[0001 · 通知工具对 LLM 不可见](docs/adr/0001-notification-tools-invisible-to-llm.md) · [0002 · LLM 不做数学与判定](docs/adr/0002-llm-never-does-math.md) · [0003 · SQLite 单写边界](docs/adr/0003-single-writer-sqlite.md)
 
 Web 管理台概览页的「定时巡检」面板可直接切换每日/间隔并保存；保存后写入 `scheduler_settings` 表并立即重建 Web 调度任务，`--serve` 启动时优先读取该表，CLI `--schedule` 不受影响。
+
+`/healthz` 返回 DB/schema 版本、调度器状态与最近一次 run 的成本指标（run_id / tool_calls / tokens / 延迟），`/api/runs` 列出历史 run。
+
+`/reports` 页面列出每次巡检生成的 Markdown / HTML 报告（稳定 `report_id` + 生成时间），点击一行可在 `sandbox=""` iframe 中隔离预览，并查看相对上一次报告的新增 / 已消失告警与检查项变化。历史 `data/reports/` 产物在首次打开该页时幂等回填到 `reports` 表。HITL 决策卡在 `/` 与 `/alerts` 展示倒计时、影响面与超时后果，支持按告警粒度选择后一次性提交，全过程写入 `alert_decisions`。
 
 ## ⭐ App Store 实时评分
 
@@ -171,11 +224,18 @@ Web 管理台提供独立的 `/appstore` 页面，与 Agent 巡检链路分开�
 ## 🧪 测试
 
 ```bash
-python -m pytest              # 收集 170 项本地测试（另 8 项网络测试默认跳过）
+python -m pytest              # 346 项本地测试通过，另 8 项网络测试默认跳过
 python -m pytest -m network   # 真实 API / Feed / Sitemap / JSON-LD
+python -m scripts.eval_alert_quality   # 告警质量基准：均值 vs EWMA 的 precision/recall/误报率
 ```
 
 网络测试默认跳过；HITL 用脚本化 fake LLM 跑**真实 langgraph 图**，零 API 成本。
+当前状态与验证基线见 [docs/project-overview.md](docs/project-overview.md)。
+
+> **当前完成度（2026-11-09）**：优化方案「四、优化项」P0-1~3、P1-1~6、P2-1~6 共 15 项已按阶段 0→3 全部交付；
+> 19 个 LLM 可见工具 + 2 个仅内部通知工具；346 项本地测试 + 8 项网络测试。
+> 工具数量由 `tests/test_stage0_consistency.py::test_notifier_tools_are_invisible_in_real_code`
+> 锁定，新增工具需同步更新本文件、`AGENTS.md` 与 `CLAUDE.md`。
 
 ## 🗂️ 工具清单（19 个 LLM 可见 + 2 个仅内部）
 
@@ -207,6 +267,14 @@ python -m pytest -m network   # 真实 API / Feed / Sitemap / JSON-LD
 | `appstore_apps` | App Store 实时评分独立清单和最近采集状态 |
 | `appstore_rating_samples` | 30 秒原始评分样本（保留 24 小时） |
 | `appstore_rating_rollups` | 5 分钟评分聚合桶（保留 30 天） |
+| `alert_explanations` | 告警 facts/inference/sources；仅用于展示，不参与判定 |
+| `reports` | 报告索引：稳定 `report_id` / 路径 / 摘要 / 检查与告警 JSON；同秒并发不覆盖（P1-1） |
+| `hitl_pending` | 待确认运行：token / `thread_id` / deadline / status，供进程重启恢复（P1-2） |
+| `alert_decisions` | 决策审计：按告警 approve/reject + 审批人 + 时间 + 原因，含超时自动拒绝（P1-2） |
+| `schema_version` | 版本化迁移游标，旧库无损升级（P2-2） |
+| `agent_runs` | run 状态机 + 真实成本指标：run_id / thread_id / tool_calls / tokens / 延迟 / 超步标记（P1-3、P2-1） |
+| `data_quality` | 被拒观测留痕：负价、缺失、极端跳变（P1-5） |
+| `scheduler_runs` | 调度执行 / 错过触发 / 补跑记录（P2-3） |
 
 ## 🧭 项目结构
 
@@ -228,12 +296,15 @@ competitor-monitor/
 │   ├── notifier.py          # 通知（仅内部，飞书/钉钉/console）
 │   ├── report.py            # Jinja2 报告渲染
 │   ├── eval.py              # 评估统计
-│   └── registry.py          # 产品注册表
+│   ├── registry.py          # 产品注册表
+│   ├── tool_registry.py     # 能力边界注册表（P1-4）
+│   ├── run_context.py       # run_id + 独立 thread_id（P1-3）
+│   └── data_quality.py      # 采集观测质量闸门（P1-5）
 ├── collectors/              # GitHub / 电商 / Feed / JSON-LD / Sitemap / App Store
-├── storage/                 # SQLite 封装（10 张表）
+├── storage/                 # SQLite 封装（18 张表，含 schema_version 版本化迁移）
 ├── scheduler/               # APScheduler
 ├── templates/               # Jinja2 报告模板（md + html）
-├── tests/                   # pytest（178 项：170 项本地 + 8 项网络测试）
+├── tests/                   # pytest（354 项：346 项本地 + 8 项网络测试）
 └── .github/workflows/       # GitHub Actions CI
 ```
 

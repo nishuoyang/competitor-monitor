@@ -12,7 +12,9 @@
 
 **严重级别：P0 - 安全漏洞**
 
-当前实现中，`send_webhook_alert` 和 `send_console_alert` 工具被注册到 LLM 的 tools 列表中。虽然系统提示词明确禁止 LLM 调用这些工具，但这只是"软约束"——LLM 在推理出"情况紧急"时，可能无视提示词直接调用通知工具，**完全绕过 HITL（Human-in-the-Loop）人工确认机制**。
+> 以下「问题描述」描述的是**修复前**的状态。修复后的代码见 `agent/core.py` 的 `_build_tools()`，决策记录见 `docs/adr/0001-notification-tools-invisible-to-llm.md`。
+
+修复前，`send_webhook_alert` 和 `send_console_alert` 工具被注册到 LLM 的 tools 列表中。虽然系统提示词明确禁止 LLM 调用这些工具，但这只是"软约束"——LLM 在推理出"情况紧急"时，可能无视提示词直接调用通知工具，**完全绕过 HITL（Human-in-the-Loop）人工确认机制**。
 
 **攻击场景**：
 1. Agent 检测到 critical 级别异常（如竞品价格暴跌 50%）
@@ -401,7 +403,9 @@ assert summary["success_rate"] == 0.5
 
 ### 修复方案
 
-**核心思路**：在 `_node_notify` 中，只跳过 `suppressed=True` 且 `escalated=False` 的告警；`escalated=True` 的告警即使被去重也要重新通知。
+> **后续演进（2026-11-09 / P1-5）**：下方是当时的实现（`escalated` 即重推）。现改为 `create_alert_atomic()` 返回 `should_notify`，**升级只通知一次**，重复确认不再重推。本节保留为历史决策记录。
+
+**当时的核心思路**：在 `_node_notify` 中，只跳过 `suppressed=True` 且 `escalated=False` 的告警；`escalated=True` 的告警即使被去重也要重新通知。
 
 ```python
 # agent/core.py - _node_notify()

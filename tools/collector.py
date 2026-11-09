@@ -11,7 +11,25 @@ from tools import helpers
 
 
 def store_observation(obs: dict[str, Any], store: bool) -> dict[str, Any]:
-    """Persist an observation into raw_data when store=True."""
+    """Validate then persist an observation (P1-5 quality gate).
+
+    Bad remote data (negative prices, missing values, implausible jumps) is
+    rejected before it reaches raw_data and traced in ``data_quality``.
+    """
+    from tools.data_quality import last_numeric_value, validate_observation
+
+    ok, reason = validate_observation(
+        obs,
+        previous=last_numeric_value(obs["product_id"], obs["metric"]),
+        store_quality=True,
+    )
+    if not ok:
+        return {
+            "data_quality": "rejected",
+            "reason": reason,
+            "product_id": obs.get("product_id"),
+            "metric": obs.get("metric"),
+        }
     if store:
         helpers.get_db().insert_raw(
             obs["product_id"], obs["metric"], obs["value"], obs["collected_at"]

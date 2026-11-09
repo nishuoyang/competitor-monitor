@@ -2,7 +2,10 @@
 {% block content %}
 <div class="page-head">
   <h1>概览</h1>
-  <button class="btn primary" id="btn-check-all">⚡ 立即巡检全部</button>
+  <div>
+    <button class="btn" id="btn-retry-overview" hidden>重试</button>
+    <button class="btn primary" id="btn-check-all">⚡ 立即巡检全部</button>
+  </div>
 </div>
 <div class="kpi-row">
   <div class="kpi"><span>活跃产品</span><b id="kpi-products">-</b></div>

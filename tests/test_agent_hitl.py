@@ -345,3 +345,29 @@ def test_escalated_severity_synced(no_webhook, tmp_db):
     assert len(alerts) == 1
     assert alerts[0]["severity"] == "critical"  # synced from DB, not "warning"
     assert alerts[0]["escalated"] is True
+
+
+def test_notifier_tools_invisible_to_llm():
+    """P0-1 回归：通知工具不得出现在 LLM 可见的工具列表里。
+
+    提示词约束是软约束——LLM 推理出"情况紧急，必须立刻通知团队"时，
+    完全可能无视系统提示词直接调用通知工具，绕过 HITL 人工确认。
+    唯一可靠的约束是让它根本看不到这些工具。
+    """
+    from agent.core import _build_tools
+
+    names = {t["function"]["name"] for t in _build_tools()}
+    assert "send_webhook_alert" not in names
+    assert "send_console_alert" not in names
+
+
+def test_notifier_tools_absent_from_dispatch_table():
+    """P0-1 回归：通知工具同样不在 Function Calling 分发表里。
+
+    双保险：工具列表管"LLM 看得到什么"，分发表管"调用进来能不能执行"。
+    少任何一层，都可能被 LLM 的一次自说自话打穿。
+    """
+    from agent.core import _TOOL_FUNCTIONS
+
+    assert "send_webhook_alert" not in _TOOL_FUNCTIONS
+    assert "send_console_alert" not in _TOOL_FUNCTIONS

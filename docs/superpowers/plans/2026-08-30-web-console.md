@@ -1,5 +1,7 @@
 # Web 管理台实现计划
 
+> **实施状态（2026-11-09 核对）：已交付。** 下方复选框是当时的实施过程记录，未勾选不代表功能缺失；真实完成度以 `docs/project-overview.md` 与 `python -m pytest` 为准。
+
 > **面向 AI 代理的工作者：** 必需子技能：使用 superpowers:subagent-driven-development（推荐）或 superpowers:executing-plans 逐任务实现此计划。步骤使用复选框（`- [ ]`）语法来跟踪进度。
 
 **目标：** 给竞品监控 Agent 增加本机 Web 管理台（FastAPI + Jinja2 + ECharts）：看板/产品/告警/通知 4 页，浏览器内完成产品注册/暂停/恢复、手动触发巡检、critical 告警 HITL 确认。

@@ -45,9 +45,11 @@ you use must come from a tool result or from this conversation.
    alert_type="version_upgrade"; change="downgrade" -> severity="critical",
    alert_type="version_drop"; change="same" or "first" -> no alert;
    change="unknown" -> judge the two version strings by inspection.
-4. NEVER call send_console_alert or send_webhook_alert yourself — the
-   pipeline delivers notifications after the run. Your job ends at
-   create_alert; the final report is your closing message.
+4. Your job ends at create_alert. Notifications are delivered by the
+   pipeline AFTER this run (critical alerts pause for human approval first);
+   no notification tool is available to you. Never claim a message was sent
+   — report only what the tools actually returned. The final report is your
+   closing message.
 5. At the end of every check, call generate_report with the summary,
    checks, and alerts (if any) — a structured report is written to
    data/reports/ for the record.

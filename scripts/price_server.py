@@ -7,10 +7,11 @@
 每次请求都从 CSV 文件读取价格，因此更新 CSV 后价格立即生效
 （无需重启）。
 
-用法:
-    python scripts/price_server.py                  # 默认端口 8000
+用法（P2-4: 默认只绑 127.0.0.1，不对外暴露）:
+    python scripts/price_server.py                  # 默认 127.0.0.1:8000
     python scripts/price_server.py --port 9000
     python scripts/price_server.py --csv my_prices.csv
+    python scripts/price_server.py --bind-all      # 显式绑定 0.0.0.0（仅限受信任网络）
 
 CSV 格式（必须有表头行）:
     sku,price,currency
@@ -73,10 +74,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Minimal price endpoint for competitor-monitor")
     parser.add_argument("--csv", default="prices.csv", help="CSV file with sku,price,currency")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--host", default="127.0.0.1", help="bind address (default loopback only)")
+    parser.add_argument(
+        "--bind-all", action="store_true",
+        help="opt in to 0.0.0.0; only use on a trusted network",
+    )
     args = parser.parse_args()
 
-    server = HTTPServer(("0.0.0.0", args.port), make_handler(args.csv))
-    print(f"price server on http://localhost:{args.port} (prices from {args.csv})")
+    host = "0.0.0.0" if args.bind_all else args.host
+    if args.bind_all:
+        print("[price-server] WARNING: binding 0.0.0.0 exposes this mock to the network",
+              file=sys.stderr)
+    server = HTTPServer((host, args.port), make_handler(args.csv))
+    print(f"price server on http://{host}:{args.port} (prices from {args.csv})")
     print('try: curl "http://localhost:%d/products/P1001/price"' % args.port)
     server.serve_forever()
 

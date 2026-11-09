@@ -1,8 +1,9 @@
+{% macro val(v, fallback='-') -%}{%- set x = v | default(none) -%}{{ fallback if x is none or x == '' else x }}{%- endmacro -%}
 # 竞品巡检报告
 
 - 生成时间: {{ generated_at }}
-- 巡检范围: {{ scope | default("例行巡检") }}
-- 报告来源: {{ report_source | default("competitor-monitor agent") }}
+- 巡检范围: {{ val(scope | default(none), '例行巡检') }}
+- 报告来源: {{ val(report_source | default(none), 'competitor-monitor agent') }}
 
 ## 执行摘要
 
@@ -14,7 +15,7 @@
 | 目标 | 指标 | 当前值 | 基线值 | 偏离 | 状态 |
 | --- | --- | --- | --- | --- | --- |
 {% for c in checks -%}
-| {{ c.product_id }} | {{ c.metric }} | {{ c.current | default('-') }} | {{ c.baseline | default('-') }} | {{ c.deviation | default('-') }} | {{ c.status }} |
+| {{ c.product_id }} | {{ c.metric }} | {{ val(c.current) }} | {{ val(c.baseline) }} | {{ val(c.deviation) }} | {{ val(c.status, '未判定') }} |
 {% endfor %}
 {% else %}
 （本次巡检未产生检查项）

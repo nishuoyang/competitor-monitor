@@ -7,10 +7,13 @@ uvicorn 会把 %2F 预解码为 /，github:facebook/react 这类含斜杠的 id
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from appstore_live.service import AppStoreInputError
@@ -57,7 +60,7 @@ def overview(request: Request):
     )[0]["n"]
     pending = _registry(request).list_pending()
     notif = db.notification_summary(7)
-    recent = db.query_alerts(days=7)[:10]
+    recent = db.query_alerts(days=7, limit=10)  # P2-2: 不再取 200 截 10
     return {
         "active_products": len(db.list_products(active_only=True)),
         "today_alerts": n_today,
@@ -123,12 +126,38 @@ def list_products_api(active_only: bool = False):
     return registry_tools.list_products(active_only=active_only)
 
 
+def _validate_product_args(args: dict[str, Any] | None) -> None:
+    """P2-4: 产品注册参数不得夹带私网/元数据 URL 或异常结构。"""
+    if not args:
+        return
+    if len(args) > 20:
+        raise HTTPException(400, "args 参数过多（上限 20 个键）")
+    for key, value in args.items():
+        if not isinstance(key, str) or not re.match(
+            r"^[A-Za-z_][A-Za-z0-9_]{0,40}$", key
+        ):
+            raise HTTPException(400, f"args 参数键名不合法: {key!r}")
+        if isinstance(value, str) and re.search(
+            r"(^|_)(url|uri|host|endpoint|feed_url)($|_)", key, re.I
+        ):
+            from collectors.base import CollectorError
+            from collectors.web_utils import validate_http_url
+
+            try:
+                validate_http_url(value)
+            except CollectorError as exc:
+                raise HTTPException(
+                    400, f"args 参数 {key} 不是安全 URL: {exc}"
+                ) from exc
+
+
 @router.post("/products")
 def create_product(body: ProductCreate):
     if ":" not in body.product_id:
         raise HTTPException(
             400, "product_id 应形如 source:xxx（如 github:facebook/react）"
         )
+    _validate_product_args(body.args)
     try:
         return registry_tools.register_product(
             body.product_id, body.source, body.metric, body.args
@@ -279,11 +308,30 @@ def appstore_overview(request: Request, window: str = "1h"):
 
 class DecisionIn(BaseModel):
     decision: str = Field(pattern="^(approve|reject)$")
+    # P1-2: per-alert verdicts, keyed by alert_id (as string).
+    alert_decisions: dict[str, str] | None = None
+    decided_by: str = Field("web", max_length=32)
+
+
+def _run_impact(run) -> dict[str, Any]:
+    products = sorted({
+        str(a.get("product_id")) for a in run.alerts if a.get("product_id")
+    })
+    return {
+        "critical_count": sum(1 for a in run.alerts if a.get("severity") == "critical"),
+        "total_count": len(run.alerts),
+        "products": products,
+    }
 
 
 @router.get("/hitl/pending")
 def hitl_pending(request: Request):
-    runs = _registry(request).list_pending()
+    registry = _registry(request)
+    minutes = registry.timeout_minutes
+    consequence = (
+        f"超过 {minutes} 分钟未确认将自动拒绝并留痕；被拒的 critical "
+        "不会发送通知，同批 warning / info 仍按原路径送达。"
+    )
     return {
         "pending": [
             {
@@ -291,22 +339,157 @@ def hitl_pending(request: Request):
                 "alerts": r.alerts,
                 "created_at": r.created_at.isoformat(),
                 "deadline": r.deadline.isoformat(),
+                "timeout_minutes": minutes,
+                "timeout_consequence": consequence,
+                "thread_id": r.thread_id,
+                "restored": r.restored,
+                "product_id": r.product_id,
+                "impact": _run_impact(r),
             }
-            for r in runs
+            for r in registry.list_pending()
         ]
     }
 
 
+@router.get("/hitl/decisions")
+def hitl_decisions(limit: int = 50):
+    """审计视图：每条告警的决策、审批人、时间与原因。"""
+    return {"decisions": get_db().list_alert_decisions(limit)}
+
+
 @router.post("/hitl/{token}/decision")
 def hitl_decision(token: str, body: DecisionIn, request: Request):
-    run = _registry(request).pop(token)
-    if run is None:
-        raise HTTPException(404, "待确认告警不存在或已处理")
     try:
-        final_answer = run.agent.resume(body.decision == "approve")
+        result = _registry(request).decide(
+            token,
+            body.decision,
+            alert_decisions=body.alert_decisions,
+            decided_by=body.decided_by,
+        )
     except Exception as e:  # noqa: BLE001
         raise HTTPException(500, f"恢复巡检失败: {e}")
-    return {"decision": body.decision, "final_answer": final_answer}
+    if result is None:
+        raise HTTPException(404, "待确认告警不存在或已处理")
+    return {"decision": body.decision, **result}
+
+
+# --- observability (P2-1) --------------------------------------------------
+
+@router.get("/runs")
+def runs_api(limit: int = 20):
+    """Recent runs with real cost/latency/tool-call metrics."""
+    return {"runs": get_db().list_agent_runs(limit)}
+
+
+def healthz(request: Request):
+    """Liveness + latest run cost metrics. Mounted at /healthz (no /api prefix)."""
+    db = get_db()
+    try:
+        db.execute("SELECT 1")
+        version_rows = db.execute("SELECT version FROM schema_version WHERE id = 1")
+        db_ok = True
+    except Exception:  # noqa: BLE001 — health check must never raise
+        db_ok = False
+        version_rows = []
+    runs = db.list_agent_runs(limit=1) if db_ok else []
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "db": {
+            "reachable": db_ok,
+            "schema_version": version_rows[0]["version"] if version_rows else None,
+        },
+        "scheduler": {"active": request.app.state.scheduler is not None},
+        "pending_hitl": len(_registry(request).list_pending()),
+        "latest_run": runs[0] if runs else None,
+    }
+
+
+# --- reports (P1-1) --------------------------------------------------------
+
+def _alert_key(alert: dict[str, Any]) -> tuple:
+    return (
+        alert.get("product_id"),
+        alert.get("alert_type"),
+        alert.get("severity"),
+        alert.get("detail"),
+    )
+
+
+def _report_diff(
+    previous: dict[str, Any] | None, current: dict[str, Any]
+) -> dict[str, Any]:
+    prev_alerts = previous["alerts"] if previous else []
+    cur_alerts = current["alerts"]
+    prev_keys = {_alert_key(a) for a in prev_alerts}
+    cur_keys = {_alert_key(a) for a in cur_alerts}
+    return {
+        "new_alerts": [a for a in cur_alerts if _alert_key(a) not in prev_keys],
+        "resolved_alerts": [a for a in prev_alerts if _alert_key(a) not in cur_keys],
+        "alert_count_delta": len(cur_alerts) - len(prev_alerts),
+        "check_count_delta": current["check_count"]
+        - (previous["check_count"] if previous else 0),
+    }
+
+
+@router.post("/reports/backfill")
+def reports_backfill():
+    """Index historical report files created before the reports table existed."""
+    from tools.report import backfill_reports
+
+    return backfill_reports()
+
+
+@router.get("/reports")
+def reports_list(limit: int = 50):
+    from tools.report import backfill_reports
+
+    db = get_db()
+    if db.count_reports() == 0:
+        backfill_reports()  # lazy, idempotent: first visit shows history
+    return {"reports": db.list_reports(limit), "count": db.count_reports()}
+
+
+@router.get("/reports/{report_id}/raw")
+def report_raw(report_id: str):
+    """Serve the on-disk report with a locked-down CSP for iframe preview."""
+    from tools import report as report_tools
+
+    row = get_db().get_report(report_id)
+    if row is None:
+        raise HTTPException(404, f"报告不存在: {report_id}")
+    target = Path(row["path"]).resolve()
+    root = Path(report_tools._REPORT_DIR).resolve()
+    if target.parent != root:
+        raise HTTPException(403, "报告路径不在允许目录内")
+    if not target.is_file():
+        raise HTTPException(404, "报告文件已丢失")
+    media = "text/html" if row["format"] == "html" else "text/markdown"
+    return Response(
+        content=target.read_text(encoding="utf-8"),
+        media_type=f"{media}; charset=utf-8",
+        headers={
+            "Content-Security-Policy": (
+                "default-src 'none'; style-src 'unsafe-inline'; "
+                "img-src data:; base-uri 'none'; form-action 'none'"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/reports/{report_id}")
+def report_detail(report_id: str):
+    db = get_db()
+    current = db.get_report(report_id)
+    if current is None:
+        raise HTTPException(404, f"报告不存在: {report_id}")
+    previous = db.get_previous_report(report_id)
+    return {
+        "report": current,
+        "previous": previous,
+        "diff": _report_diff(previous, current),
+    }
 
 
 # --- alerts / notifications ---

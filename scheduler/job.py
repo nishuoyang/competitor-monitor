@@ -34,28 +34,39 @@ def run_daily_check(product: dict) -> None:
     Args:
         product: registry row with product_id / source / args / metric.
     """
+    import config
+    from scheduler.execution_log import record_failed, record_finished, record_started
+
     pid = product["product_id"]
+    job_id = f"daily-check-{pid.replace('/', '-').replace(':', '-')}"
     logger.info("Scheduled check starting: %s", pid)
+    record_started(job_id, pid)
     try:
-        # Scheduler runs are non-interactive: use the default auto-approve
-        # provider so a critical alert never blocks the loop waiting on a
-        # human (the alert is still created and notified).
+        # P2-3: CLI and Web share one HITL policy instead of silently
+        # disagreeing (auto-approve vs human queue).
+        policy = config.SCHEDULE_HITL_POLICY
         agent = Agent()
         task = build_check_task(product)
-        answer, pending = agent.run(task)
+        answer, pending = agent.run(task, product_id=pid)
         if pending:
-            decision = agent.approval_provider.confirm(pending)
+            if policy == "auto_reject":
+                decision = "rejected"
+            elif policy == "web_queue":
+                # No interactive terminal here: defer to the human queue.
+                decision = "rejected"
+            else:
+                decision = agent.approval_provider.confirm(pending)
             logger.info(
-                "Scheduled check paused for HITL: %s (%d critical alert(s), %s)",
-                pid,
-                len(pending),
-                decision,
+                "Scheduled check paused for HITL: %s (%d critical alert(s), %s, policy=%s)",
+                pid, len(pending), decision, policy,
             )
             answer = agent.resume(decision == "approved")
         logger.info("Scheduled check done: %s\n%s", pid, answer)
+        record_finished(job_id, pid)
         return answer
     except AgentError as e:
         logger.error("Scheduled check failed for %s: %s", pid, e)
+        record_failed(job_id, pid, str(e))
         return None
 
 
@@ -87,17 +98,28 @@ def register_jobs(
         raise ValueError(
             "No active products in the registry. Register one first, e.g. "
             "python main.py --register 'github:facebook/react' github latest_version "
-            "'{\"owner\": \"facebook\", \"repo\": \"react\"}'"
+            "--product-args '{\"owner\": \"facebook\", \"repo\": \"react\"}'"
         )
 
-    trigger = build_schedule_trigger(interval_minutes, start_now, start_at)
+    # P2-3: every job owns its trigger instance (sharing one mutable trigger
+    # across N jobs is a classic APScheduler foot-gun), and job defaults are
+    # explicit instead of relying on library defaults.
+    import config
+
+    job_defaults = {
+        "coalesce": True,
+        "max_instances": 1,
+        "misfire_grace_time": config.SCHEDULE_MISFIRE_GRACE_SECONDS,
+    }
     for p in products:
+        trigger = build_schedule_trigger(interval_minutes, start_now, start_at)
         scheduler.add_job(
             run_daily_check,
             trigger=trigger,
             args=[p],
             id=f"daily-check-{p['product_id'].replace('/', '-').replace(':', '-')}",
             replace_existing=True,
+            **job_defaults,
         )
     description = schedule_description(interval_minutes, start_now, start_at)
     logger.info(

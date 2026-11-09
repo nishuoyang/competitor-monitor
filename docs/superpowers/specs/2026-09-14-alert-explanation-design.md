@@ -1,7 +1,7 @@
 # 告警原因说明（Alert Explanation）设计
 
 - 日期：2026-09-14
-- 状态：待评审
+- 状态：已交付（2026-09 上线；2026-11-09 核对状态字段，功能与 `explain/`、Web 展示均已落地）
 - 关联模块：`agent/`、`explain/`（新增）、`storage/`、`main.py`、`webapp/`
 
 ## 1. 背景

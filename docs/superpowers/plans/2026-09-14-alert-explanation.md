@@ -1,5 +1,7 @@
 # 告警原因说明（Alert Explanation）实现计划
 
+> **实施状态（2026-11-09 核对）：已交付。** 下方复选框是当时的实施过程记录，未勾选不代表功能缺失；真实完成度以 `docs/project-overview.md` 与 `python -m pytest` 为准。
+
 > **面向 AI 代理的工作者：** 必需子技能：使用 superpowers:subagent-driven-development（推荐）或 superpowers:executing-plans 逐任务实现此计划。步骤使用复选框（`- [ ]`）语法来跟踪进度。
 
 **目标：** 为每条会被推送的告警附加"事实 + 推断"的原因说明 —— GitHub 用 release notes 概括更新内容，App Store 用最新差评原文，外部搜索以可插拔接口预留但默认关闭。
@@ -12,17 +14,15 @@
 
 **关于 commit：** 本项目 AGENTS.md 规定不自动 `git commit`。每个任务末尾的 commit 步骤必须先向你展示变更摘要并获得许可后执行。
 
-**关于测试命令（重要）：** 本机环境中 pytest 的默认临时基目录
-`C:\Users\ASUS\AppData\Local\Temp\pytest-of-ASUS` 不可写，直接跑 `pytest` 会让所有使用
-`tmp_path` 的用例报 `PermissionError`。**每条测试命令都必须带 `--basetemp` 指向仓库内**，
-例如：
+**关于测试命令（历史环境注记）：** 早期某些本机环境的系统临时目录不可写，
+`tmp_path` 用例会报 `PermissionError`，当时每条测试命令都要把 `--basetemp` 指向仓库内：
 
 ```bash
-.\.venv\Scripts\python.exe -m pytest tests/test_database.py -v --basetemp=.pytest_tmp_explain_task1
+python -m pytest tests/test_database.py -v --basetemp=.pytest_tmp_task1
 ```
 
-下文步骤中的 `python -m pytest ...` 一律按此形式补上 `--basetemp`（每个任务用不同的
-目录名，避免并发互相清理）。
+当前项目环境已可直接运行 `python -m pytest`；仅当再次遇到临时目录权限问题时，
+才按需补 `--basetemp`（每个并发任务使用不同目录名，避免互相清理）。
 
 ---
 

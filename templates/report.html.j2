@@ -1,3 +1,4 @@
+{% macro val(v, fallback='-') -%}{%- set x = v | default(none) -%}{{ fallback if x is none or x == '' else x }}{%- endmacro -%}
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -22,6 +23,7 @@
   th { background: #f1f5f9; font-weight: 600; }
   .status-ok { color: var(--ok); font-weight: 600; }
   .status-anomaly { color: var(--danger); font-weight: 700; }
+  .status-unknown { color: var(--muted); font-weight: 600; }
   .severity-critical { color: var(--danger); font-weight: 700; }
   .severity-warning { color: #d97706; font-weight: 600; }
   .severity-info { color: var(--muted); }
@@ -42,7 +44,7 @@
 <div class="wrap">
   <header>
     <h1>📊 竞品巡检报告</h1>
-    <div class="meta">生成时间：{{ generated_at }}　·　巡检范围：{{ scope | default("例行巡检") }}　·　来源：competitor-monitor</div>
+    <div class="meta">生成时间：{{ generated_at }}　·　巡检范围：{{ val(scope | default(none), '例行巡检') }}　·　来源：competitor-monitor</div>
   </header>
 
   <section>
@@ -59,9 +61,10 @@
       {% for c in checks %}
         <tr>
           <td>{{ c.product_id }}</td><td>{{ c.metric }}</td>
-          <td>{{ c.current | default('-') }}</td><td>{{ c.baseline | default('-') }}</td>
-          <td>{{ c.deviation | default('-') }}</td>
-          <td class="{{ 'status-anomaly' if c.status | default('') | lower == 'anomaly' else 'status-ok' }}">{{ c.status | default('-') }}</td>
+          <td>{{ val(c.current) }}</td><td>{{ val(c.baseline) }}</td>
+          <td>{{ val(c.deviation) }}</td>
+          {% set st = ((c.status | default(none)) or '') | string | lower | trim -%}
+          <td class="{% if st == 'anomaly' %}status-anomaly{% elif st in ['ok', 'normal', 'pass', '正常'] %}status-ok{% else %}status-unknown{% endif %}">{{ val(c.status, '未判定') }}</td>
         </tr>
       {% endfor %}
       </tbody>

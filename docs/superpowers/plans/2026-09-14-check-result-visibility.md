@@ -1,5 +1,7 @@
 # 巡检结果可见性与有效性口径 实现计划
 
+> **实施状态（2026-11-09 核对）：已交付。** 下方复选框是当时的实施过程记录，未勾选不代表功能缺失；真实完成度以 `docs/project-overview.md` 与 `python -m pytest` 为准。
+
 > **面向 AI 代理的工作者：** 必需子技能：使用 superpowers:subagent-driven-development（推荐）或 superpowers:executing-plans 逐任务实现此计划。步骤使用复选框（`- [ ]`）语法跟踪进度。
 
 **目标：** 让"点完巡检之后发生了什么"在控制台留痕，并让"巡检是否真的取到数据"成为可查询的口径。

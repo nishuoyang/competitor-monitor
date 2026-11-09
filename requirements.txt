@@ -1,11 +1,16 @@
-openai>=1.30.0
-APScheduler>=3.10.0
-requests>=2.31.0
-tenacity>=8.2.0
-Jinja2>=3.1.0
-python-dotenv>=1.0.0
-langgraph>=0.2.0
-langgraph-checkpoint-sqlite>=1.0.0
-scikit-learn>=1.4.0
-fastapi>=0.110.0
-uvicorn>=0.29.0
+# 锁定版本：2026-11-09 在项目 .venv (Python 3.11) 实测通过全量本地测试。
+# Python 3.11+ required — scikit-learn 1.9.1 requires >=3.11.
+# pytest 纳入主依赖，保证 `pip install -r requirements.txt` 后可直接跑测试。
+openai==3.13.0
+APScheduler==3.11.3
+requests==2.34.2
+tenacity==9.1.4
+Jinja2==3.1.6
+python-dotenv==1.2.3
+langgraph==1.2.11
+langgraph-checkpoint-sqlite==3.1.1
+scikit-learn==1.9.1
+fastapi==0.141.1
+uvicorn==0.52.4
+httpx==0.28.1
+pytest==9.1.1

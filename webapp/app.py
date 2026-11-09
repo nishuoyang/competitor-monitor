@@ -13,6 +13,7 @@ from appstore_live.service import AppStoreLiveService
 from webapp import api, pages
 from webapp.appstore_scheduler import AppStoreLiveScheduler
 from webapp.hitl import PendingRegistry, TaskRunner
+from webapp.security import install_security
 
 BASE_DIR = Path(__file__).parent
 
@@ -39,6 +40,13 @@ def create_app(scheduler_enabled: bool = True, timeout_minutes: int | None = Non
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        # P1-2: rebuild the pending HITL queue from SQLite after a restart.
+        try:
+            registry.restore_from_db()
+        except Exception as exc:  # noqa: BLE001 — startup must not fail on a stale row
+            import logging
+
+            logging.getLogger(__name__).warning("HITL restore skipped: %s", exc)
         registry.start_timeout_loop()
         scheduler = None
         try:
@@ -76,4 +84,8 @@ def create_app(scheduler_enabled: bool = True, timeout_minutes: int | None = Non
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
     app.include_router(pages.router)
     app.include_router(api.router)
+    # P2-1: /healthz 挂在根路径（/api 前缀之外），便于探活与成本查询。
+    app.add_api_route("/healthz", api.healthz, methods=["GET"], tags=["ops"])
+    # P2-4: 可选 token 鉴权 / CSRF / 限流（默认关闭，本地演示无感）。
+    install_security(app)
     return app

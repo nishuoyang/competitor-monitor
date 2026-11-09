@@ -37,3 +37,8 @@ def notifications(request: Request):
 @router.get("/appstore", response_class=HTMLResponse)
 def appstore(request: Request):
     return _render(request, "appstore.html", "appstore")
+
+
+@router.get("/reports", response_class=HTMLResponse)
+def reports(request: Request):
+    return _render(request, "reports.html", "reports")

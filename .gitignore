@@ -21,6 +21,7 @@ env/
 
 # --- Test / tooling caches ---
 .pytest_cache/
+.pytest-tmp-codex/
 .mypy_cache/
 .ruff_cache/
 
@@ -39,4 +40,7 @@ Thumbs.db
 
 # --- Project files ---
 .agents
-AGENTS.md
+
+# --- Agent tooling caches (never commit; local session state only) ---
+.codex/
+.workbuddy/

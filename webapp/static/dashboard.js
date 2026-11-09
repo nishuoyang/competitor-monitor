@@ -1,21 +1,35 @@
 // 概览页
 let overviewChart = null;
 
+function showKpiError(message) {
+  ["kpi-products", "kpi-alerts", "kpi-pending", "kpi-notify"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = "错误";
+  });
+  const retry = document.getElementById("btn-retry-overview");
+  if (retry) retry.hidden = false;
+  toast("概览加载失败：" + message + "，请点击「重试」", "error");
+}
+
 async function loadOverview() {
+  const seq = nextSeq();
   const d = await api("/api/overview");
+  if (isStale(seq)) return;  // 竞态保护
   document.getElementById("kpi-products").textContent = d.active_products;
   document.getElementById("kpi-alerts").textContent = d.today_alerts;
   document.getElementById("kpi-pending").textContent = d.pending_count;
   const n = d.notification_7d;
   document.getElementById("kpi-notify").textContent =
     n.success_rate == null ? "暂无" : (n.success_rate * 100).toFixed(1) + "%";
-  const banner = document.getElementById("pending-banner");
-  banner.hidden = d.pending_count === 0;
-  banner.innerHTML = pendingHtml(d.pending);
-  document.getElementById("recent-alerts").innerHTML = (d.recent_alerts || []).map(a =>
-    "<tr><td>" + fmtTime(a.created_at) + "</td><td>" + esc(a.product_id) + "</td><td>" +
-    esc(a.alert_type) + "</td><td>" + sevBadge(a.severity) + "</td><td>" + esc(a.detail) + "</td></tr>"
-  ).join("");
+  const retry = document.getElementById("btn-retry-overview");
+  if (retry) retry.hidden = true;
+  const alerts = d.recent_alerts || [];
+  document.getElementById("recent-alerts").innerHTML = alerts.length
+    ? alerts.map(a =>
+      "<tr><td>" + fmtTime(a.created_at) + "</td><td>" + esc(a.product_id) + "</td><td>" +
+      esc(a.alert_type) + "</td><td>" + sevBadge(a.severity) + "</td><td>" + esc(a.detail) + "</td></tr>"
+    ).join("")
+    : emptyState("近 7 天没有告警", 5);
   renderChecks(d.recent_checks);
 }
 
@@ -27,11 +41,14 @@ function checkResult(c) {
 }
 
 function renderChecks(checks) {
-  document.getElementById("recent-checks").innerHTML = (checks || []).map(c =>
-    "<tr><td>" + fmtTime(c.created_at) + "</td><td>" + esc(c.product_id || "-") +
-    "</td><td>" + checkResult(c) + "</td><td>" + (c.latency_ms || 0) + " ms</td><td>" +
-    esc(c.error_summary || c.error || "") + "</td></tr>"
-  ).join("");
+  const rows = checks || [];
+  document.getElementById("recent-checks").innerHTML = rows.length
+    ? rows.map(c =>
+      "<tr><td>" + fmtTime(c.created_at) + "</td><td>" + esc(c.product_id || "-") +
+      "</td><td>" + checkResult(c) + "</td><td>" + (c.latency_ms || 0) + " ms</td><td>" +
+      esc(c.error_summary || c.error || "") + "</td></tr>"
+    ).join("")
+    : emptyState("还没有巡检记录，点击「立即巡检全部」开始。", 5);
 }
 
 async function loadChart() {
@@ -58,24 +75,26 @@ async function loadChart() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  loadOverview().catch(e => console.error(e));
-  loadChart().catch(e => console.error(e));
+  loadOverview().catch(e => showKpiError(e.message));
+  loadChart().catch(e => toast("图表加载失败：" + e.message + "，请刷新重试", "error"));
+  const retry = document.getElementById("btn-retry-overview");
+  if (retry) retry.addEventListener("click", () => {
+    loadOverview().catch(e => showKpiError(e.message));
+  });
   document.getElementById("btn-check-all").addEventListener("click", async () => {
     const btn = document.getElementById("btn-check-all");
-    btn.disabled = true;
-    try {
-      const r = await api("/api/check-all", { method: "POST" });
-      btn.textContent = "已提交 " + r.submitted + " 个巡检";
-      // 巡检在后台线程池里跑，轮询到 running 归零再刷新面板
-      for (let i = 0; i < 40; i++) {
-        await new Promise(res => setTimeout(res, 3000));
-        const d = await api("/api/overview");
-        renderChecks(d.recent_checks);
-        if (!d.running) break;
-      }
-    } catch (e) { alert("触发失败: " + e.message); }
-    btn.disabled = false;
-    btn.textContent = "⚡ 立即巡检全部";
+    await withLoading(btn, async () => {
+      try {
+        const r = await api("/api/check-all", { method: "POST" });
+        toast("已提交 " + r.submitted + " 个巡检", "ok");
+        for (let i = 0; i < 40; i++) {
+          await new Promise(res => setTimeout(res, 3000));
+          const d = await api("/api/overview");
+          renderChecks(d.recent_checks);
+          if (!d.running) break;
+        }
+      } catch (e) { toast("触发失败：" + e.message + "，请重试", "error"); }
+    });
   });
   window.addEventListener("resize", () => overviewChart && overviewChart.resize());
 });

@@ -18,8 +18,20 @@ from storage.database import Database
 from tools import helpers
 
 
+def _ewma(values: list[float], alpha: float = 0.4) -> float:
+    """Exponentially weighted mean — recent observations dominate.
+
+    Opt-in only (P1-5). The arithmetic mean remains the default because it
+    is an explicitly documented, tested behaviour of get_baseline.
+    """
+    result = float(values[0])
+    for value in values[1:]:
+        result = alpha * float(value) + (1 - alpha) * result
+    return result
+
+
 def get_baseline(
-    product_id: str, metric: str, days: int
+    product_id: str, metric: str, days: int, mode: str = "mean"
 ) -> dict[str, Any]:
     """Get the historical baseline of a product metric.
 
@@ -31,16 +43,20 @@ def get_baseline(
         product_id: product identifier, e.g. "github:facebook/react".
         metric: metric name, e.g. "latest_version".
         days: lookback window in days (>= 1).
+        mode: "mean" (default, preserved behaviour) or "ewma" (opt-in
+            promo-aware strategy, P1-5).
 
     Returns:
         {
-            "product_id", "metric", "window_days",
-            "baseline_value": mean or null if no data,
+            "product_id", "metric", "window_days", "mode",
+            "baseline_value": mean/ewma or null if no data,
             "data_points": sample count,
-            "values": raw values used (for the Agent's context),
-            "baseline_updated_at"
+            "values": raw values used (capped for the LLM context),
+            "values_truncated", "baseline_updated_at"
         }
     """
+    if mode not in ("mean", "ewma"):
+        raise ValueError(f"Unknown baseline mode: {mode!r} (use 'mean' or 'ewma')")
     db: Database = helpers.get_db()
     days = max(1, int(days))
 
@@ -49,17 +65,27 @@ def get_baseline(
     values = [r["value"] for r in rows]
     numeric = [v for v in values if isinstance(v, (int, float))]
 
-    baseline = sum(numeric) / len(numeric) if numeric else None
-    if baseline is not None:
+    baseline = (
+        _ewma(numeric) if (mode == "ewma" and numeric)
+        else (sum(numeric) / len(numeric) if numeric else None)
+    )
+    # Only the default strategy owns the baselines cache; an opt-in mode
+    # must not silently overwrite the cached mean.
+    if baseline is not None and mode == "mean":
         db.update_baseline(product_id, metric, baseline, days)
 
+    # P2-2: never echo a multi-thousand-point series back into the LLM.
+    cap = config.BASELINE_CONTEXT_MAX_VALUES
+    truncated = len(values) > cap
     return {
         "product_id": product_id,
         "metric": metric,
         "window_days": days,
+        "mode": mode,
         "baseline_value": baseline,
         "data_points": len(rows),
-        "values": values,
+        "values": values[-cap:] if truncated else values,
+        "values_truncated": truncated,
         "cached_value": (cached or {}).get("value"),
         "baseline_updated_at": (
             (cached or {}).get("updated_at") if not rows else None
@@ -100,9 +126,12 @@ def compare_metrics(
 
     current = float(current)
     baseline = float(baseline)
-    if baseline == 0:
-        # Division by zero: any nonzero current value counts as a deviation.
-        deviation = float("inf") if current != 0 else 0.0
+    zero_baseline = baseline == 0
+    if zero_baseline:
+        # P1-5: Infinity used to leak into the LLM context and reports.
+        # With no history, any nonzero observation is a 100% deviation —
+        # a finite, explainable number that still trips the threshold.
+        deviation = 1.0 if current != 0 else 0.0
         direction = "up" if current > 0 else ("down" if current < 0 else "none")
     else:
         deviation = abs(current - baseline) / abs(baseline)
@@ -116,6 +145,8 @@ def compare_metrics(
         f"current={current} baseline={baseline} deviation={deviation:.2%} "
         f"threshold={threshold:.0%} -> {'ANOMALY' if is_anomaly else 'OK'}"
     )
+    if zero_baseline:
+        reason += " (baseline=0: absolute judgement, no Infinity)"
     return {
         "is_anomaly": is_anomaly,
         "direction": direction,

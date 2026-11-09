@@ -8,15 +8,17 @@
 
 from __future__ import annotations
 
-from __future__ import annotations
-
 import argparse
 import queue
 import sys
 import threading
 from typing import Any, Callable
 
-import config
+try:
+    import config
+except ValueError as exc:  # ConfigError: 启动期给出字段名，而不是裸 traceback
+    print(f"配置错误: {exc}", file=sys.stderr)
+    raise SystemExit(2)
 
 
 def _prompt_for_approval(
@@ -296,7 +298,9 @@ def main() -> int:
             print("\nScheduler stopped.")
         return 0
 
-    if args.check or args.repo:
+    # --task / --repo / --check 都是手动巡检入口。--task 单独使用同样要跑，
+    # 否则 docstring 与 AGENTS.md 列出的独立用法会落到 "Nothing to do"。
+    if args.check or args.repo or args.task:
         from agent.core import Agent, AgentError, ApprovalProvider, build_task_message
 
         message = build_task_message(args.repo, args.task)
@@ -329,7 +333,11 @@ def main() -> int:
         print(answer)
         return 0
 
-    print("Nothing to do. Use --repo/--check for a manual check, or --schedule REPO.", file=sys.stderr)
+    print(
+        "Nothing to do. Use --repo/--check/--task for a manual check, "
+        "or --schedule for the scheduled loop.",
+        file=sys.stderr,
+    )
     return 1
 
 

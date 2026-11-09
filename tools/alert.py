@@ -31,61 +31,19 @@ def create_alert(
         DEDUP_WINDOW_HOURS) was found and the alert was suppressed.
     """
     db: Database = helpers.get_db()
-    window = config.DEDUP_WINDOW_HOURS
-
-    dup = db.find_recent_alert(product_id, alert_type, window)
-    if dup is not None:
-        escalated = _escalate_if_repeated(db, dup, severity)
-        # When escalated, surface the ACTUAL current severity so the
-        # routing gate sees the real level (not the stale LLM-supplied one).
-        current_severity = "critical" if escalated else dup["severity"]
-        return {
-            "alert_id": dup["id"],
-            "created": False,
-            "suppressed": True,
-            "existing_alert_id": dup["id"],
-            "escalated": escalated,
-            "current_severity": current_severity,
-            "reason": (
-                f"Duplicate alert suppressed: same product+type within "
-                f"last {window}h"
-                + ("; severity escalated to critical" if escalated else "")
-            ),
-        }
-
-    alert_id = db.insert_alert(product_id, alert_type, severity, detail)
-    return {
-        "alert_id": alert_id,
-        "created": True,
-        "suppressed": False,
-        "escalated": False,
-        "reason": "Alert recorded",
-    }
+    # P1-5: dedup + escalation in ONE DB transaction. The old SELECT-then-
+    # INSERT used two separate lock acquisitions, so concurrent checks could
+    # both see "no duplicate" and write two rows. ``should_notify`` also
+    # makes an escalation fire once instead of on every repeat.
+    return db.create_alert_atomic(
+        product_id, alert_type, severity, detail, config.DEDUP_WINDOW_HOURS
+    )
 
 
-def _escalate_if_repeated(db: Database, dup: dict, new_severity: str) -> bool:
-    """Handle a repeated anomaly within the dedup window.
-
-    - warning repeated -> escalate to critical (persistent anomaly).
-    - critical repeated -> stays critical, but flagged escalated so the
-      caller knows this is a re-confirmation.
-    - info repeated -> no change.
-    """
-    if dup["severity"] == "warning" and new_severity in ("warning", "critical"):
-        db.execute(
-            "UPDATE alerts SET severity = 'critical', "
-            "detail = detail || ' [升级: 同类告警重复出现]' WHERE id = ?",
-            (dup["id"],),
-        )
-        return True
-    if dup["severity"] == "critical":
-        # Re-confirmed critical — mark it but keep the level.
-        db.execute(
-            "UPDATE alerts SET detail = detail || ' [重复确认]' WHERE id = ?",
-            (dup["id"],),
-        )
-        return True
-    return False
+# Escalation policy now lives in Database.create_alert_atomic() so that the
+# read-modify-write is atomic. Kept here as a note: warning -> critical fires
+# should_notify=True exactly once; repeated criticals are re-confirmations
+# with should_notify=False; info never escalates.
 
 
 def check_duplicate_alert(

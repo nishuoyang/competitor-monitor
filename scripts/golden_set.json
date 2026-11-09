@@ -1,0 +1,14 @@
+{
+  "description": "人工标注的告警质量回放集。label=anomaly 表示应告警；normal 表示不应告警（含促销周期等易误报场景）。",
+  "threshold": 0.1,
+  "cases": [
+    {"id": "stable", "series": [100, 100, 100, 100, 100, 100, 100, 100], "current": 100, "label": "normal", "note": "平稳序列"},
+    {"id": "real_drop", "series": [100, 100, 100, 100, 100, 100], "current": 50, "label": "anomaly", "note": "真实暴跌"},
+    {"id": "real_spike", "series": [100, 100, 100, 100, 100, 100], "current": 180, "label": "anomaly", "note": "真实暴涨"},
+    {"id": "promo_sustained", "series": [100, 100, 100, 100, 60, 60, 60, 60, 60], "current": 60, "label": "normal", "note": "大促降价已持续，均值策略会误报"},
+    {"id": "promo_recovery", "series": [60, 60, 60, 60, 100, 100, 100], "current": 100, "label": "normal", "note": "促销结束恢复原价，均值策略会误报"},
+    {"id": "gradual_drift", "series": [100, 98, 96, 94, 92, 90, 88], "current": 86, "label": "normal", "note": "缓慢自然下滑"},
+    {"id": "crash", "series": [90, 90, 90, 90, 90], "current": 20, "label": "anomaly", "note": "评分崩塌"},
+    {"id": "noise", "series": [100, 101, 99, 100, 102, 98], "current": 100, "label": "normal", "note": "正常噪声"}
+  ]
+}

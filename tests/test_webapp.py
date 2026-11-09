@@ -205,7 +205,9 @@ def test_scheduler_web_registers_jobs(tmp_db):
     get_db().upsert_product("ecommerce:P1", "ecommerce_demo", {}, "price")
     from webapp.scheduler_web import build_web_scheduler
     from types import SimpleNamespace
-    runner = SimpleNamespace(submit_check=lambda task: None)
+    runner = SimpleNamespace(
+        submit_check=lambda task, product_id=None, hitl_policy="web_queue": None
+    )
     sched = build_web_scheduler(runner)
     jobs = sched.get_jobs()
     assert len(jobs) == 1

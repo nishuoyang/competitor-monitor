@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>巡检报告 <span class="muted" id="report-count"></span></h1>
+  <button class="btn" id="btn-refresh-reports">刷新</button>
+</div>
+<div class="reports-layout">
+  <div class="panel reports-list-panel">
+    <h2>报告列表</h2>
+    <table class="table">
+      <thead><tr><th>生成时间</th><th>格式</th><th>范围</th><th>检查</th><th>告警</th></tr></thead>
+      <tbody id="reports-tbody"></tbody>
+    </table>
+  </div>
+  <div class="panel reports-detail-panel">
+    <div class="schedule-head">
+      <h2>本次 vs 上次</h2>
+      <span class="muted" id="report-detail-title">选择一份报告查看差异</span>
+    </div>
+    <div id="report-diff" class="muted">尚未选择报告。</div>
+    <div class="report-preview-wrap">
+      <iframe id="report-preview" sandbox="" title="报告预览" referrerpolicy="no-referrer"></iframe>
+    </div>
+    <p class="muted">HTML 报告在 <code>sandbox=""</code> 的 iframe 中预览，并附带 CSP，脚本与外链均被禁止。</p>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/reports.js?v={{ asset_version }}"></script>
+{% endblock %}

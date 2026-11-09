@@ -2,6 +2,9 @@
 
 本文档描述 competitor-monitor 从触发到结论的完整工作流——涵盖三种启动方式、Agent 内部图执行、LLM ReAct 循环、工具调用明细、HITL 门控、通知/报告/评估落库，以及测试与 CI。
 
+当前项目状态、运行方式、验证基线和已知限制见
+[project-overview.md](project-overview.md)。
+
 ---
 
 ## 0. 总览：一次巡检的完整旅程
@@ -15,10 +18,10 @@ main.py 解析参数 ──► 构造 Agent ──► graph.invoke()
   ▼
 ┌──────────── langgraph 图 (agent/core.py) ────────────┐
 │                                                       │
-│  fetch_analyze ──► 路由判定 ──► confirm (仅 critical)  │
-│   (LLM ReAct 循环)   │            │                    │
-│   ⚠️ LLM 看不到      │            ▼ approve          │
-│    通知工具           └───►  notify ◄──┐ reject       │
+│  fetch_analyze ─► explain ─► 路由 ─► confirm (仅 critical) │
+│   (LLM ReAct 循环)      │            │                    │
+│   ⚠️ LLM 看不到         │            ▼ approve          │
+│    通知工具              └───►  notify ◄──┐ reject       │
 │                                 │       │             │
 │                                 ▼       │             │
 │                              report ◄───┘             │
@@ -131,7 +134,7 @@ App Store 清理任务每 5 分钟删除超过 24 小时的原始样本和超过
   │
   ▼
 _build_tools() ──► 合并 7 个 tools 模块的 TOOL_SPECS ──► 19 个 LLM 可见工具
-  │                （collector/baseline/alert/report/eval/registry）
+  │                （collector/product_web/baseline/alert/report/eval/registry）
   │                ⚠️ notifier_tools 故意排除 —— LLM 看不到通知工具
   ▼
 graph = None ← 惰性编译（首次 run 时才 _build_graph，绑定当前 DB 连接）
@@ -148,10 +151,10 @@ graph = None ← 惰性编译（首次 run 时才 _build_graph，绑定当前 DB
 ### 3.1 节点与边
 
 ```
-START ──► fetch_analyze ──► [路由] ──► confirm ──► notify ──► report ──► END
-                              │         │
-                              └────────► notify ◄────────┘
-                          (warning/info/无告警)
+START ──► fetch_analyze ──► explain ──► [路由] ──► confirm ──► notify ──► report ──► END
+                                                   │         │
+                                                   └────────► notify ◄────────┘
+                                               (warning/info/无告警)
 ```
 
 ### 3.2 节点职责明细
@@ -159,6 +162,7 @@ START ──► fetch_analyze ──► [路由] ──► confirm ──► not
 | 节点 | 函数 | 职责 | 产出 |
 | --- | --- | --- | --- |
 | `fetch_analyze` | `_node_fetch_analyze` | 驱动 LLM ReAct 循环（见 §4） | `messages` 完整对话、`final_answer`、`pending_alerts`（从 transcript 提取**所有** create_alert 调用） |
+| `explain` | `_node_explain` | 为会推送的告警生成 facts + inference；best-effort，不参与判定 | 更新 `pending_alerts[*].explanation`，写 `alert_explanations` |
 | 路由 | `_route_after_fetch` | **确定性判断**：`pending_alerts` 中**任意一条** `severity == "critical"` ? confirm : notify | 分支选择 |
 | `confirm` | `_node_confirm` | `interrupt(critical_alerts)` 暂停图，等人类决策（展示所有 critical 告警） | resume 后写 `approval: approved/rejected` |
 | `notify` | `_node_notify` | 遍历 pending_alerts，按 approval 发通知或记录拒绝；跳过已去重且未升级的告警 | 无状态产出 |
@@ -252,12 +256,12 @@ LLM 被明确告知：
 1. 只做编排，不计算数学（用 compare_metrics）
 2. 每次检查：先采集 → 再基线 → 再比较
 3. 异常时调 create_alert（severity 规范：info/warning/critical）
-4. **禁止自己调 send_console_alert / send_webhook_alert**——通知归图节点管
+4. **工作止于 create_alert**——通知由流水线节点在运行后送达，LLM 无通知工具可用
 5. 结束前调 generate_report
 6. 工具出错就优雅结束，不瞎重试不编数据
 7. 不向用户要确认，自主跑完
 
-**要点**：第 4 条是**纵深防御**——主防线是通知工具根本不在 tools 列表里（LLM 看不到），prompt 里再写一遍是双保险。即使未来有人误把通知工具加回列表，prompt 约束也能拦住大部分情况。
+**要点**：主防线是通知工具根本不在 tools 列表里（LLM 看不到），这是**架构硬约束**，不依赖 prompt。prompt 只陈述职责边界，不再点名 LLM 根本看不到的工具名，也不承担拦截职责。若有人误把通知工具加回列表，回归测试 `tests/test_agent_hitl.py::test_notifier_tools_invisible_to_llm` 会直接变红。
 
 ---
 
@@ -286,6 +290,9 @@ LLM 输出 tool_calls → _dispatch(call)
 | --- | --- | --- | --- | --- |
 | `collect_latest_release` | collector | owner, repo, store=true | product_id/metric/value/extras(release_time, release_notes, html_url) | store 时写 raw_data |
 | `collect_product_price` | collector | sku, source=demo/http, base_url, store | value=价格 float | 写 raw_data；http 缺 base_url 报错 |
+| `collect_feed_price` | product_web | sku, feed_url, format=auto/csv/json/xml, store=true | value=价格 float | 写 raw_data |
+| `collect_jsonld_price` | product_web | url, sku?, store=true | value=价格 float | 写 raw_data |
+| `discover_sitemap_urls` | product_web | sitemap_url, url_contains?, limit=100 | urls[url/lastmod]/count/truncated | 无，只发现 URL |
 | `collect_appstore_rating` | collector | app_id, country | value=评分 0-5，extras(rating_count, app_name, icon_url) | 写 raw_data |
 | `get_baseline` | baseline | product_id, metric, days | baseline_value(均值)/data_points/values | 均值缓存进 baselines 表 |
 | `compare_metrics` | baseline | current, baseline, threshold=0.1, allow_upward | is_anomaly/direction/deviation_ratio/reason | 无（纯计算） |
@@ -369,12 +376,12 @@ _node_notify(state):
 
 | 字段 | 说明 |
 | --- | --- |
-| `alert_id` | 关联的告警 ID（nullable，console fallback 时可能为 null） |
+| `alert_id` | 关联的告警 ID（nullable） |
 | `product_id` | 产品标识 |
 | `channel` | feishu / dingtalk / console |
 | `success` | 1=发送成功，0=失败 |
 | `error` | 失败原因 |
-| `message` | 发送的消息（截断 500 字） |
+| `message` | 发送的消息（默认截断 2000 字） |
 | `sent_at` | 发送时间 |
 
 可通过 `notification_summary(days)` 查询聚合统计：
@@ -419,7 +426,7 @@ create_alert 返回 current_severity: "critical"
       → _route_after_fetch 看到 critical → 走 confirm 节点
 ```
 
-**升级告警重新通知**：`_node_notify` 只跳过 `suppressed=True AND escalated=False` 的告警（纯去重，已通知过）；`escalated=True` 的告警即使 `suppressed=True` 也会重新通知（因为是升级告警，需要让团队知道异常级别提升了）。
+**升级告警只通知一次（P1-5）**：`create_alert` 改走 `Database.create_alert_atomic()` 单事务，`_node_notify` 跳过 `suppressed=True AND should_notify=False` 的告警。warning→critical 的**首次**升级返回 `should_notify=True`（让团队知道级别提升），之后的重复确认（含 critical 重复）返回 `False`，避免去重窗口内每轮重复推送；旧 transcript 形状回退到 `escalated` 兼容。
 
 ---
 
@@ -472,9 +479,15 @@ Database 单例（tools/helpers.get_db()，线程锁保护）
   ├─ alerts      告警 1 行：product_id, alert_type, severity, detail, created_at
   │              去重查询：同 product+type 且 created_at ≥ now-24h → 抑制 + 升级
   │              升级时 severity 原地更新 + 返回 current_severity
-  ├─ eval_runs   每次运行 1 行：task, success, error, tool_calls, latency_ms
+  ├─ eval_runs   每次运行 1 行：task, success, error, tool_calls, latency_ms,
+  │              product_id, collection_ok, error_summary
   ├─ monitored_products  注册表：product_id, source, args(JSON), metric, active
-  └─ notification_logs   通知审计：alert_id, product_id, channel, success, error, message, sent_at
+  ├─ notification_logs   通知审计：alert_id, product_id, channel, success, error, message, sent_at
+  ├─ scheduler_settings  Web 调度设置：interval_minutes, start_now, start_at, updated_at
+  ├─ alert_explanations  告警解释：facts, inference, sources, search_query, model, created_at
+  ├─ appstore_apps       App Store 实时清单和最近采集状态
+  ├─ appstore_rating_samples  30 秒原始评分样本，保留 24h
+  └─ appstore_rating_rollups  5 分钟聚合桶，保留 30d
 ```
 
 所有写操作经 `threading.Lock` 串行化；checkpoint 走**独立连接**（WAL 模式）避免与工具读写抢锁。
@@ -486,7 +499,7 @@ Database 单例（tools/helpers.get_db()，线程锁保护）
 ### 10.1 本地测试
 
 ```
-python -m pytest              # 收集 170 项本地测试，另 8 项网络测试默认跳过
+python -m pytest              # 346 项本地测试通过，另 8 项网络测试默认跳过
 python -m pytest -m network   # 真实 API / Feed / Sitemap / JSON-LD
 ```
 

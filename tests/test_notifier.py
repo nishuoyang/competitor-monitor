@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import types
+from urllib.parse import quote
 
 import pytest
 
@@ -50,44 +52,64 @@ def test_webhook_unknown_channel():
         send_webhook_alert("hi", channel="slack")
 
 
-def test_sign_is_url_encoded_in_url(monkeypatch):
-    """base64 signs contain + / = which corrupt a raw query string. The
-    sent URL must URL-encode the sign (this was the 19021 root cause)."""
-    import config as cfg
-    from urllib.parse import quote
+def assert_sign_is_url_encoded(url: str, secret: str) -> None:
+    """Reusable invariant: production URL must carry a URL-encoded sign.
 
-    monkeypatch.setattr(cfg, "FLYBOOK_WEBHOOK_URL", "https://example.com/hook")
-    monkeypatch.setattr(cfg, "FLYBOOK_WEBHOOK_SECRET", "sec")
-    notifier.config.FLYBOOK_WEBHOOK_URL = "https://example.com/hook"
-    notifier.config.FLYBOOK_WEBHOOK_SECRET = "sec"
-
-    captured = {}
-
-    def fake_post(url, json=None, timeout=None):
-        captured["url"] = url
-        return {"StatusCode": 0, "code": 0}
-
-    # Monkeypatch the signed POST function (not _post) since secret is set
-    monkeypatch.setattr(notifier, "_signed_post_feishu", lambda base_url, payload: (
-        captured.update({"url": f"{base_url}?timestamp=123&sign={quote(notifier._feishu_sign('123'), safe='')}"})
-        or {"StatusCode": 0, "code": 0}
-    ))
-    notifier._send_feishu("hi")
-
-    url = captured["url"]
+    Shared with the mutation test so removing quote() in production code
+    is guaranteed to turn a test red.
+    """
+    assert "sign=" in url, "请求未携带签名"
     sign = url.split("sign=")[1]
-    # encoded sign must not contain raw base64 special chars
+    # base64 的 + / = 在原始 query 里会被解码篡改（飞书 19021 的根因）
     assert "+" not in sign and "/" not in sign and "=" not in sign
-    # and must equal the quoted version of the raw sign
-    import hmac as _hmac
-    import hashlib as _hashlib
-    import base64 as _b64
-
     ts = url.split("timestamp=")[1].split("&")[0]
-    raw = _b64.b64encode(
-        _hmac.new(f"{ts}\nsec".encode(), digestmod=_hashlib.sha256).digest()
+    raw = base64.b64encode(
+        hmac.new(f"{ts}\n{secret}".encode(), digestmod=hashlib.sha256).digest()
     ).decode()
     assert sign == quote(raw, safe="")
+
+
+def _capture_post(monkeypatch, captured):
+    """Patch the HTTP layer only — production _signed_post_feishu still runs."""
+    def fake_post(url, json=None, timeout=None):
+        captured["url"] = url
+        return types.SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"StatusCode": 0, "code": 0},
+        )
+    monkeypatch.setattr(notifier.requests, "post", fake_post)
+
+
+def test_sign_is_url_encoded_in_url(monkeypatch):
+    """不再 patch 被测的签名函数：真实走 _signed_post_feishu 并校验 URL。"""
+    monkeypatch.setattr(config, "FLYBOOK_WEBHOOK_URL", "https://example.com/hook")
+    monkeypatch.setattr(config, "FLYBOOK_WEBHOOK_SECRET", "sec")
+    captured = {}
+    _capture_post(monkeypatch, captured)
+    assert notifier._send_feishu("hi")["sent"] is True
+    assert_sign_is_url_encoded(captured["url"], "sec")
+
+
+def test_signature_is_refreshed_on_every_attempt(monkeypatch):
+    """tenacity 重试会再次调用签名函数；每次都必须是新的 timestamp + sign。"""
+    monkeypatch.setattr(config, "FLYBOOK_WEBHOOK_SECRET", "sec")
+    urls = []
+
+    def fake_post(url, json=None, timeout=None):
+        urls.append(url)
+        return types.SimpleNamespace(
+            raise_for_status=lambda: None, json=lambda: {"code": 0}
+        )
+
+    monkeypatch.setattr(notifier.requests, "post", fake_post)
+    ticks = iter([1756953030, 1756953031, 1756953032])
+    monkeypatch.setattr(notifier.time, "time", lambda: next(ticks))
+    notifier._signed_post_feishu("https://example.com/hook", {"a": 1})
+    notifier._signed_post_feishu("https://example.com/hook", {"a": 1})
+    assert len(urls) == 2
+    assert urls[0] != urls[1], "签名/时间戳不能在重试之间复用"
+    for url in urls:
+        assert_sign_is_url_encoded(url, "sec")
 
 
 def test_console_alert(monkeypatch):

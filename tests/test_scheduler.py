@@ -21,7 +21,7 @@ def test_run_daily_check_auto_approves_critical(monkeypatch):
         def __init__(self):
             self.approval_provider = FakeApprovalProvider()
 
-        def run(self, task):
+        def run(self, task, product_id=None):
             return "paused", [{"severity": "critical", "alert_id": 1}]
 
         def resume(self, decision):
@@ -133,7 +133,7 @@ def test_web_scheduler_registers_interval_job(tmp_db):
     from webapp.scheduler_web import build_web_scheduler
 
     get_db().upsert_product("ecommerce:P1", "ecommerce_demo", {}, "price")
-    runner = SimpleNamespace(submit_check=lambda task: None)
+    runner = SimpleNamespace(submit_check=lambda task, product_id=None, hitl_policy="web_queue": None)
     sched = build_web_scheduler(
         runner,
         interval_minutes=10,
@@ -158,7 +158,7 @@ def test_web_scheduler_reload_switches_trigger(tmp_db):
     from webapp.scheduler_web import apply_web_schedule, build_web_scheduler
 
     get_db().upsert_product("ecommerce:P1", "ecommerce_demo", {}, "price")
-    runner = SimpleNamespace(submit_check=lambda task: None)
+    runner = SimpleNamespace(submit_check=lambda task, product_id=None, hitl_policy="web_queue": None)
     sched = build_web_scheduler(runner)
     try:
         assert isinstance(sched.get_jobs()[0].trigger, CronTrigger)

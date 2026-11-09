@@ -1,5 +1,7 @@
 # App Store 实时评分折线图实现计划
 
+> **实施状态（2026-11-09 核对）：已交付。** 下方复选框是当时的实施过程记录，未勾选不代表功能缺失；真实完成度以 `docs/project-overview.md` 与 `python -m pytest` 为准。
+
 > **面向 AI 代理的工作者：** 必需子技能：使用 superpowers:subagent-driven-development（推荐）或 superpowers:executing-plans 逐任务实现此计划。步骤使用复选框（`- [x]`）语法来跟踪进度。
 
 **目标：** 在 Web 管理台新增独立 App Store 实时评分页，后台每 30 秒采集、分层保留、前端每 10 秒轮询并绘制多应用折线卡片，全流程不经过 Agent/LLM。

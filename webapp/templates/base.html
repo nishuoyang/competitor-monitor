@@ -2,18 +2,20 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>竞品监控管理台</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Ctext x='16' y='23' font-size='19' text-anchor='middle' fill='white'%3EC%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/app.css?v={{ asset_version }}">
 </head>
 <body>
 <div class="layout">
   <aside class="sidebar">
     <div class="brand">📡 竞品监控</div>
-    <nav>
+    <nav aria-label="主导航">
       <a href="/" class="{{ 'active' if active == 'dashboard' else '' }}">📊 概览</a>
       <a href="/products" class="{{ 'active' if active == 'products' else '' }}">📦 产品</a>
       <a href="/alerts" class="{{ 'active' if active == 'alerts' else '' }}">🔔 告警</a>
+      <a href="/reports" class="{{ 'active' if active == 'reports' else '' }}">📄 报告</a>
       <a href="/notifications" class="{{ 'active' if active == 'notifications' else '' }}">📮 通知</a>
       <a href="/appstore" class="{{ 'active' if active == 'appstore' else '' }}">App Store</a>
     </nav>
@@ -23,6 +25,7 @@
     {% block content %}{% endblock %}
   </main>
 </div>
+<div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="false"></div>
 <script src="/static/app.js?v={{ asset_version }}"></script>
 {% block scripts %}{% endblock %}
 </body>

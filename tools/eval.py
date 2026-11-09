@@ -22,6 +22,9 @@ def record_run(
     product_id: str | None = None,
     collection_ok: bool | None = None,
     error_summary: str | None = None,
+    run_id: str | None = None,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
 ) -> dict[str, Any]:
     """Record one agent run for success-rate evaluation.
 
@@ -43,7 +46,8 @@ def record_run(
     helpers.get_db().insert_eval_run(
         task, success, error, tool_calls, latency_ms,
         product_id=product_id, collection_ok=collection_ok,
-        error_summary=error_summary,
+        error_summary=error_summary, run_id=run_id,
+        prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
     )
     return {
         "recorded": True, "task": task, "success": success,
