@@ -196,6 +196,18 @@ X-Request-Id: 5f2c8a91
 
 `alert_ids` 允许按告警粒度决策（沿用现有「拒 critical 不连坐同批 warning」的行为）；省略表示整批。
 
+响应（200）：
+
+```json
+{ "token": "9f3a...", "decision": "approve", "status": "approved",
+  "run_id": "01JC4X8Q2M", "run_status": "succeeded" }
+```
+
+> **实施记录（2026-11-28，阶段 3）**：`alert_ids` 给了的时候，批决策按
+> `approve` 提交、只对列出的告警写 override——这是「不连坐」的唯一表达方式。
+> 决策是**同步**的：`resume()` 要跑完 notify/report 才返回，所以 POST 的延迟
+> 等于收尾耗时。重复决策 409，已过期 410，token 不存在或不在本进程队列 404。
+
 ### 5.3 产品与告警
 
 | 方法 | 路径 | 说明 |
@@ -237,6 +249,12 @@ X-Request-Id: 5f2c8a91
 - 并发同 key：依赖 SQLite 单写者 + `INSERT ... ON CONFLICT DO NOTHING`，插入失败方回读已存在的 `run_id`。**不用进程内锁**，多 worker 下会失效。
 
 > 为什么必须做：`scheduler/` 会因 misfire 补跑，`--schedule-now` 也可能与定时任务撞车。没有幂等，一次调度抖动就是一次重复巡检 + 一条重复告警。
+
+> **实施记录（2026-11-28，阶段 3）**：并发裁决依赖 `api_idempotency` 的
+> UNIQUE + 条件 UPSERT，输家短暂等待先到者落行后回读（不抢占）。若先到者在
+> claim 之后、落行之前失败，键会被丢弃并重试一次——否则这个 key 会在 24h 内
+> 一直指向一个不存在的 run。过期键靠 `created_at` 比较就地顶替，另有
+> `purge_expired_idempotency()` 在每次提交时顺手清理。
 
 ### 6.2 HITL
 
@@ -312,6 +330,7 @@ data: {"code":"INTERNAL","message":"...","request_id":"..."}
 | `RUN_NOT_FOUND` | 404 | `run_id` 不存在或超出 TTL |
 | `REPORT_NOT_FOUND` | 404 | 该 run 尚未产出报告 |
 | `RUN_NOT_CANCELLABLE` | 409 | run 已终态 |
+| `APPROVAL_NOT_FOUND` | 404 | 审批 token 不存在，或不在本进程队列 |
 | `APPROVAL_ALREADY_DECIDED` | 409 | 重复决策 |
 | `APPROVAL_EXPIRED` | 410 | token 已过期 |
 | `RATE_LIMITED` | 429 | 触发限流，带 `Retry-After` |
