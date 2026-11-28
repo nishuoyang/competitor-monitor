@@ -93,6 +93,185 @@ def is_cancellable(status: RunStatus) -> bool:
     return status in CANCELLABLE_STATUSES
 
 
+#: 对外状态过滤 → 内部取值集合。``succeeded`` 必须同时包含 done/approved/rejected，
+#: 否则「按 succeeded 过滤」会漏掉走完 HITL 的 run。
+_PUBLIC_TO_INTERNAL: dict[RunStatus, tuple[str, ...]] = {
+    RunStatus.QUEUED: ("created",),
+    RunStatus.RUNNING: ("running",),
+    RunStatus.WAITING_HITL: ("paused",),
+    RunStatus.SUCCEEDED: ("approved", "rejected", "done"),
+    RunStatus.FAILED: ("failed",),
+    RunStatus.CANCELLED: ("cancelled",),
+}
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    """一条 run 的对外视图（api-spec 4.1）。
+
+    ``started_at`` 取入库时间：本表没有单独的启动时间列，排队等待不计入。
+    ``finished_at`` 在终态时取 ``updated_at``。
+    """
+
+    run_id: str
+    status: RunStatus
+    internal_status: str
+    product_id: str | None
+    task: str
+    source: RunSource
+    created_at: str
+    started_at: str | None
+    finished_at: str | None
+    tool_calls: int
+    prompt_tokens: int
+    completion_tokens: int
+    latency_ms: int
+    error: str | None
+
+
+# --- run 生命周期 ----------------------------------------------------------
+
+def create_run(
+    *,
+    run_id: str,
+    thread_id: str,
+    task: str,
+    product_id: str | None,
+    source: RunSource,
+    idempotency_key: str | None = None,
+) -> None:
+    """预创建一条排队态 run（status='created'）。
+
+    必须在入队**之前**完成：worker 启动时用 ``start_agent_run`` 把它翻成
+    running，若此时行不存在，行会在 worker 里才被创建，提交方拿到的 run_id
+    就查不到排队状态。
+    """
+    now = datetime.now().isoformat(timespec="seconds")
+    get_db().execute(
+        "INSERT INTO agent_runs "
+        "(run_id, thread_id, task, product_id, status, created_at, updated_at, "
+        " source, idempotency_key) "
+        "VALUES (?, ?, ?, ?, 'created', ?, ?, ?, ?)",
+        (
+            run_id, thread_id, task[:500], product_id, now, now,
+            str(source), idempotency_key,
+        ),
+    )
+
+
+def get_run(run_id: str) -> dict[str, Any] | None:
+    return get_db().get_agent_run(run_id)
+
+
+def list_runs(
+    *,
+    status: RunStatus | str | None = None,
+    product_id: str | None = None,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    where: list[str] = []
+    params: list[Any] = []
+    if status is not None:
+        internal = _PUBLIC_TO_INTERNAL[RunStatus(status)]
+        where.append(f"status IN ({', '.join('?' for _ in internal)})")
+        params.extend(internal)
+    if product_id:
+        where.append("product_id = ?")
+        params.append(product_id)
+    clause = f" WHERE {' AND '.join(where)}" if where else ""
+    params.append(min(max(int(limit), 1), 200))
+    return get_db().execute(
+        f"SELECT * FROM agent_runs{clause} "
+        "ORDER BY created_at DESC, run_id DESC LIMIT ?",
+        tuple(params),
+    )
+
+
+def list_created_runs() -> list[dict[str, Any]]:
+    """排队中（created）的 run，用于进程启动后的重排。"""
+    return get_db().execute(
+        "SELECT * FROM agent_runs WHERE status = 'created' "
+        "ORDER BY created_at ASC"
+    )
+
+
+def delete_run(run_id: str) -> None:
+    """删除一条**尚未执行**的 run（只允许 created，防止误删真实作业）。"""
+    get_db().execute(
+        "DELETE FROM agent_runs WHERE run_id = ? AND status = 'created'",
+        (run_id,),
+    )
+
+
+def to_run_record(row: dict[str, Any]) -> RunRecord:
+    internal = row["status"]
+    status = to_public_status(internal)
+    raw_source = row.get("source") or RunSource.CLI.value
+    try:
+        source = RunSource(raw_source)
+    except ValueError:
+        logger.warning("unknown run source %r; falling back to cli", raw_source)
+        source = RunSource.CLI
+    return RunRecord(
+        run_id=row["run_id"],
+        status=status,
+        internal_status=internal,
+        product_id=row.get("product_id"),
+        task=row["task"],
+        source=source,
+        created_at=row["created_at"],
+        started_at=None if internal == "created" else row["created_at"],
+        finished_at=row["updated_at"] if is_terminal(status) else None,
+        tool_calls=int(row.get("tool_calls") or 0),
+        prompt_tokens=int(row.get("prompt_tokens") or 0),
+        completion_tokens=int(row.get("completion_tokens") or 0),
+        latency_ms=int(row.get("latency_ms") or 0),
+        error=row.get("error"),
+    )
+
+
+def request_cancel(run_id: str) -> str | None:
+    """置取消标记；排队态直接落终态。
+
+    Returns:
+        置位后的内部状态；``None`` 表示该 run 已是终态、不可取消。
+        单条 SQL 完成「读取-判断-写入」，避免与 worker 的启动竞争。
+    """
+    now = datetime.now().isoformat(timespec="seconds")
+    rows = get_db().execute(
+        "UPDATE agent_runs SET "
+        "cancel_requested_at = COALESCE(cancel_requested_at, ?), "
+        "status = CASE WHEN status = 'created' THEN 'cancelled' ELSE status END, "
+        "updated_at = ? "
+        "WHERE run_id = ? AND status IN ('created', 'running', 'paused') "
+        "RETURNING status",
+        (now, now, run_id),
+    )
+    return rows[0]["status"] if rows else None
+
+
+def is_cancel_requested(run_id: str | None) -> bool:
+    """协作式取消的唯一判定；worker 在启动前与每次 ReAct 迭代前各查一次。"""
+    if not run_id:
+        return False
+    rows = get_db().execute(
+        "SELECT cancel_requested_at FROM agent_runs WHERE run_id = ?", (run_id,)
+    )
+    return bool(rows and rows[0]["cancel_requested_at"])
+
+
+def mark_cancelled(run_id: str) -> None:
+    get_db().update_agent_run(run_id, status="cancelled")
+
+
+def mark_failed(run_id: str, error: str) -> None:
+    """把仍在执行的 run 标失败；终态（含 cancelled）不覆盖。"""
+    row = get_run(run_id)
+    if row is None or row["status"] not in ("created", "running"):
+        return
+    get_db().update_agent_run(run_id, status="failed", error=error)
+
+
 @dataclass(frozen=True)
 class IdempotencyRecord:
     """``api_idempotency`` 的一行。"""

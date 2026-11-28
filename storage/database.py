@@ -1167,14 +1167,23 @@ class Database:
 
     def start_agent_run(
         self, *, run_id: str, thread_id: str, task: str,
-        product_id: str | None = None,
+        product_id: str | None = None, source: str = "cli",
     ) -> None:
+        """Mark a run as started.
+
+        服务 API 会先用 status='created' 预创建行（排队态对调用方可见），worker
+        启动时再走到这里：ON CONFLICT 把它翻成 running，同时保留预创建时的
+        created_at / source / idempotency_key。CLI 与 Web 路径没有预创建行，
+        仍是一次插入即 running。
+        """
         now = datetime.now().isoformat(timespec="seconds")
         self.execute(
-            "INSERT OR REPLACE INTO agent_runs "
-            "(run_id, thread_id, task, product_id, status, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, 'running', ?, ?)",
-            (run_id, thread_id, task[:500], product_id, now, now),
+            "INSERT INTO agent_runs "
+            "(run_id, thread_id, task, product_id, status, created_at, updated_at, source) "
+            "VALUES (?, ?, ?, ?, 'running', ?, ?, ?) "
+            "ON CONFLICT(run_id) DO UPDATE SET "
+            "status = 'running', updated_at = excluded.updated_at",
+            (run_id, thread_id, task[:500], product_id, now, now, source),
         )
 
     def update_agent_run(self, run_id: str, **fields: Any) -> None:

@@ -63,6 +63,7 @@ class AgentState(TypedDict, total=False):
     approval: str | None  # "approved" | "rejected" from the HITL gate
     decision_map: dict[str, str]  # P1-2: alert_id -> approve|reject (per-alert verdicts)
     max_steps_exhausted: int  # P1-3: 1 when the ReAct cap was hit
+    cancelled: int  # 1 when a cooperative cancel stopped the ReAct loop
     final_answer: str
 
 
@@ -203,12 +204,17 @@ class Agent:
         self,
         model: str | None = None,
         approval_provider: ApprovalProvider | None = None,
+        source: str = "cli",
     ) -> None:
         if not config.OPENAI_API_KEY:
             raise AgentError(
                 "OPENAI_API_KEY is not set. Copy .env.example to .env and fill it in."
             )
         self.model = model or config.OPENAI_MODEL
+        # 入口来源（cli|web|api|scheduler），只用于记录，不参与任何判定。
+        self.source = source
+        # 协作式取消回调，由 TaskRunner 注入；None 表示不可取消（CLI / Web）。
+        self._cancel_check: Callable[[], bool] | None = None
         self.client = OpenAI(
             api_key=config.OPENAI_API_KEY, base_url=config.OPENAI_BASE_URL
         )
@@ -339,7 +345,24 @@ class Agent:
         ]
 
         metrics = getattr(self, "_run_metrics", None)
+        cancel_check = getattr(self, "_cancel_check", None)
         for _ in range(MAX_STEPS):
+            # 协作式取消：只在工具调用边界检查，不打断正在进行的调用。
+            if cancel_check is not None and cancel_check():
+                logger.info(
+                    "run cancelled run_id=%s; stopping before the next step",
+                    getattr(self, "run_id", None),
+                )
+                return {
+                    "messages": messages,
+                    "final_answer": (
+                        "巡检已取消（协作式取消：不再采集、不发送通知、不生成报告）"
+                    ),
+                    # 已创建的告警留在库里作为事实，但不再进入 notify 分支
+                    "pending_alerts": [],
+                    "max_steps_exhausted": 0,
+                    "cancelled": 1,
+                }
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=messages,
@@ -612,7 +635,14 @@ class Agent:
     # --- public API -------------------------------------------------------
 
     def run(
-        self, user_message: str, product_id: str | None = None
+        self,
+        user_message: str,
+        product_id: str | None = None,
+        *,
+        run_id: str | None = None,
+        thread_id: str | None = None,
+        source: str | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> tuple[str, list[dict[str, Any]]]:
         """Start (or resume) a pipeline run.
 
@@ -620,6 +650,11 @@ class Agent:
             user_message: the task for the agent. A paused run must be
                 continued through resume(), never by invoking run() again.
             product_id: monitored product covered by this run, when known.
+            run_id / thread_id: 服务 API 预创建 run 行后传入，保证「提交即有一个
+                可查询的 run_id」。省略时自行生成（CLI / Web 兼容路径）。
+            source: 入口来源（cli|web|api|scheduler），省略时取实例属性。
+            cancel_check: 协作式取消回调，每个 ReAct 迭代前调用一次；返回 True
+                时停止采集，不发送通知、不生成报告，状态记 cancelled。
 
         Returns:
             (final_answer, pending_alerts) — pending_alerts is the list of
@@ -632,10 +667,11 @@ class Agent:
         # P1-3: one explicit run identity + one checkpoint thread per check.
         # Never derive the thread from the task text: scheduled tasks repeat
         # the same message every round.
-        run_id = new_run_id()
-        thread = thread_id_for(run_id)
-        self.run_id = run_id
+        resolved_run_id = run_id or new_run_id()
+        thread = thread_id or thread_id_for(resolved_run_id)
+        self.run_id = resolved_run_id
         self.thread_id = thread
+        self._cancel_check = cancel_check
         self._last_message = user_message
         self._product_id = product_id
         self._run_metrics = {
@@ -646,8 +682,10 @@ class Agent:
         db = get_db()
         try:
             db.start_agent_run(
-                run_id=run_id, thread_id=thread, task=user_message,
+                run_id=resolved_run_id, thread_id=thread, task=user_message,
                 product_id=product_id,
+                # 测试里的 Agent 由 __new__ 构造（绕过 __init__），取默认值兜底
+                source=source or getattr(self, "source", "cli"),
             )
         except Exception as exc:  # noqa: BLE001 — metrics must not break a run
             logger.warning("agent_runs start record failed: %s", exc)
@@ -666,7 +704,7 @@ class Agent:
                 error=str(e), product_id=product_id,
             )
             try:
-                db.update_agent_run(run_id, status="failed", error=str(e),
+                db.update_agent_run(resolved_run_id, status="failed", error=str(e),
                                     latency_ms=latency_ms, **self._metric_fields())
             except Exception as exc:  # noqa: BLE001
                 logger.warning("agent_runs failure update failed: %s", exc)
@@ -675,19 +713,28 @@ class Agent:
 
         checkpoint = self.graph.get_state(config_dict)
         interrupted = bool(checkpoint and checkpoint.next)
+        cancelled = bool(int(result.get("cancelled") or 0))
         exhausted = int(result.get("max_steps_exhausted") or 0)
         error = "MAX_STEPS exhausted" if exhausted else None
-        if not interrupted:
+        if not interrupted and not cancelled:
             # Completed without a pause — record the eval signal now.
+            # 取消是用户主动行为，不算管道失败，也不进成功率统计。
             self._record_eval(
                 task=user_message, success=not exhausted,
                 latency_ms=latency_ms, error=error,
                 messages=result.get("messages") or [], product_id=product_id,
             )
-        status = "paused" if interrupted else ("failed" if exhausted else "done")
+        if cancelled:
+            status = "cancelled"
+        elif interrupted:
+            status = "paused"
+        elif exhausted:
+            status = "failed"
+        else:
+            status = "done"
         try:
             db.update_agent_run(
-                run_id, status=status, latency_ms=latency_ms,
+                resolved_run_id, status=status, latency_ms=latency_ms,
                 max_steps_exhausted=exhausted, error=error,
                 **self._metric_fields(),
             )
@@ -696,7 +743,7 @@ class Agent:
         logger.info(
             "run_complete run_id=%s status=%s tool_calls=%d "
             "prompt_tokens=%d completion_tokens=%d latency_ms=%d",
-            run_id, status, self._run_metrics["tool_calls"],
+            resolved_run_id, status, self._run_metrics["tool_calls"],
             self._run_metrics["prompt_tokens"],
             self._run_metrics["completion_tokens"], latency_ms,
         )
@@ -763,10 +810,17 @@ class Agent:
                 if isinstance(decision, dict) else bool(decision)
             )
             try:
-                get_db().update_agent_run(
-                    run_id, status="approved" if approved else "rejected",
-                    latency_ms=latency_ms,
-                )
+                db = get_db()
+                current = db.get_agent_run(run_id) or {}
+                if current.get("status") == "cancelled":
+                    # 取消是终态。超时循环与取消可能同时发生，这里让取消赢：
+                    # 图仍会走完收尾，但状态不再被 resume 覆盖。
+                    logger.info("run %s already cancelled; status kept", run_id)
+                else:
+                    db.update_agent_run(
+                        run_id, status="approved" if approved else "rejected",
+                        latency_ms=latency_ms,
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("agent_runs resume update failed: %s", exc)
         return result.get("final_answer", "")
