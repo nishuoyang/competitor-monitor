@@ -12,8 +12,12 @@ from api.errors import _DEFAULT_STATUS, ApiError, ErrorCode
 
 
 @pytest.fixture
-def app():
-    """在真实应用上挂几条测试路由，避免为测错误处理另造一个应用。"""
+def app(tmp_db):
+    """在真实应用上挂几条测试路由，避免为测错误处理另造一个应用。
+
+    ``tmp_db`` 不能省：应用 lifespan 会读 ``hitl_pending`` 并尝试重排排队作业，
+    没有它就会摸到真实的 ``data/monitor.db``。
+    """
     app = create_app()
 
     @app.get("/__test/echo")

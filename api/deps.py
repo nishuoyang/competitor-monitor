@@ -13,13 +13,21 @@ from __future__ import annotations
 import uuid
 from contextvars import ContextVar
 
+from fastapi import Request
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from service.run_service import RunService
 
 REQUEST_ID_HEADER = "X-Request-Id"
 _MAX_INCOMING_LEN = 64
 
 _request_id: ContextVar[str] = ContextVar("api_request_id", default="")
+
+
+def get_run_service(request: Request) -> RunService:
+    """从应用状态取出 run 服务（在 ``create_app`` 里构造并注入）。"""
+    return request.app.state.run_service
 
 
 def new_request_id() -> str:

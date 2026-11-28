@@ -45,14 +45,18 @@ class RunApproval(BaseModel):
 
 
 class RunLinks(BaseModel):
-    """HATEOAS 风格的关联资源。JSON 键为 ``self`` / ``events`` / ``report`` / ``alerts``。"""
+    """HATEOAS 风格的关联资源。JSON 键为 ``self`` / ``events`` / ``report`` / ``alerts``。
+
+    ``report`` / ``alerts`` 在对应子资源端点落地前返回 ``null``：宁可字段为空，
+    也不给客户端一个必然 404 的地址。
+    """
 
     model_config = ConfigDict(populate_by_name=True)
 
     self_: str = Field(validation_alias="self", serialization_alias="self")
     events: str
-    report: str
-    alerts: str
+    report: str | None = None
+    alerts: str | None = None
 
 
 class RunOut(BaseModel):
