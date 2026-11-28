@@ -1,0 +1,28 @@
+# 一条命令起服务：docker compose up -d
+#
+# 前置：cp .env.example .env 并填好 API_KEYS / OPENAI_API_KEY。
+# DB_PATH 在容器内固定为 /app/data/monitor.db，挂载到宿主机 ./data。
+services:
+  api:
+    build: .
+    image: competitor-monitor-api:local
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      # .env 里的 DB_PATH 是给本机 CLI 用的相对路径，容器内统一走挂载卷
+      DB_PATH: /app/data/monitor.db
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2).status == 200 else 1)"
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 15s

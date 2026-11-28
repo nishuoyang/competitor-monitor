@@ -1,0 +1,25 @@
+# 凭证绝不进镜像
+.env
+.env.local
+
+# 本地状态与缓存
+.git
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.pytest-tmp-codex
+.mypy_cache
+.ruff_cache
+tmp
+data
+
+# 只在开发期需要
+tests
+docs
+.claude
+.codex
+.agents
+.superpowers
+.workbuddy
+.vscode
