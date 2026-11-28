@@ -21,8 +21,9 @@ from api.schemas import (
     RunOut,
 )
 from api.sse import run_event_stream
-from service.jobstore import RunStatus
+from service.jobstore import RunStatus, request_fingerprint
 from service.run_service import (
+    IdempotencyConflict,
     ProductNotFound,
     QueueFull,
     RunNotCancellable,
@@ -33,11 +34,25 @@ from service.run_service import (
 router = APIRouter(prefix="/v1", tags=["runs"])
 
 _ERROR_RESPONSES = {
-    400: {"model": ErrorResponse, "description": "参数校验失败"},
+    400: {"model": ErrorResponse, "description": "参数校验失败或幂等键冲突"},
     404: {"model": ErrorResponse, "description": "run 或产品不存在"},
     409: {"model": ErrorResponse, "description": "状态冲突"},
     429: {"model": ErrorResponse, "description": "队列已满"},
 }
+
+
+def _idempotency_key(request: Request) -> str | None:
+    """读取并校验 ``Idempotency-Key``；省略表示不做幂等（每次都是新 run）。"""
+    raw = request.headers.get("Idempotency-Key")
+    if raw is None:
+        return None
+    key = raw.strip()
+    if not key or len(key) > 128:
+        raise ApiError(
+            ErrorCode.INVALID_ARGUMENT,
+            "Idempotency-Key 必须是 1-128 个字符",
+        )
+    return key
 
 
 def _to_out(service: RunService, record) -> RunOut:
@@ -79,17 +94,29 @@ def _to_out(service: RunService, record) -> RunOut:
     status_code=202,
     response_model=RunOut,
     summary="提交一次巡检（异步）",
+    description=(
+        "新建作业返回 202；带上相同的 Idempotency-Key 重放同一份请求体时"
+        "返回 200 与同一个 run_id。"
+    ),
     responses=_ERROR_RESPONSES,
 )
 def submit_run(
     payload: RunCreateIn, request: Request, response: Response
 ) -> RunOut:
     service = get_run_service(request)
+    key = _idempotency_key(request)
+    request_hash = (
+        request_fingerprint(payload.model_dump(mode="json", exclude_none=True))
+        if key
+        else None
+    )
     try:
-        record = service.submit(
+        record, created = service.submit_once(
             product_id=payload.product_id,
             task=payload.task,
             hitl_policy=payload.hitl_policy.value if payload.hitl_policy else None,
+            idempotency_key=key,
+            request_hash=request_hash,
         )
     except ProductNotFound as exc:
         raise ApiError(
@@ -104,7 +131,15 @@ def submit_run(
             headers={"Retry-After": "5"},
             details={"capacity": exc.capacity},
         ) from exc
+    except IdempotencyConflict as exc:
+        raise ApiError(
+            ErrorCode.INVALID_ARGUMENT,
+            str(exc),
+            details={"idempotency_key": exc.key},
+        ) from exc
 
+    # 202 = 新作业；200 = 命中幂等键，回放先到者的 run
+    response.status_code = 202 if created else 200
     response.headers["Location"] = f"/v1/runs/{record.run_id}"
     return _to_out(service, record)
 

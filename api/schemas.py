@@ -172,6 +172,16 @@ class ApprovalDecisionIn(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
+class ApprovalDecisionOut(BaseModel):
+    """决策结果：审批项的终态 + 对应 run 的当前对外状态。"""
+
+    token: str
+    decision: Literal["approve", "reject"]
+    status: ApprovalStatus
+    run_id: str | None = None
+    run_status: RunStatus | None = None
+
+
 class ProductCreateIn(BaseModel):
     """注册一个被监控产品。
 

@@ -26,8 +26,8 @@ from fastapi import FastAPI
 
 from api.deps import RequestIdMiddleware
 from api.errors import register_exception_handlers
-from api.routers import ops, runs
-from service.approval_service import PendingRegistry
+from api.routers import approvals, ops, runs
+from service.approval_service import ApprovalService, PendingRegistry
 from service.run_service import RunService, TaskRunner
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,7 @@ def create_app() -> FastAPI:
     registry = PendingRegistry()
     runner = TaskRunner(registry, source="api")
     run_service = RunService(runner, registry)
+    approval_service = ApprovalService(registry)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -67,9 +68,11 @@ def create_app() -> FastAPI:
     app.state.registry = registry
     app.state.runner = runner
     app.state.run_service = run_service
+    app.state.approval_service = approval_service
 
     app.add_middleware(RequestIdMiddleware)
     register_exception_handlers(app)
     app.include_router(ops.router)
     app.include_router(runs.router)
+    app.include_router(approvals.router)
     return app
