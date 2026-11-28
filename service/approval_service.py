@@ -288,3 +288,171 @@ class PendingRegistry:
 
     def stop_timeout_loop(self) -> None:
         self._stop.set()
+
+
+# --- 对外审批用例（/v1/approvals） -----------------------------------------
+
+class ApprovalNotFound(Exception):
+    def __init__(self, token: str, message: str | None = None) -> None:
+        self.token = token
+        super().__init__(message or f"审批项不存在: {token}")
+
+
+class ApprovalAlreadyDecided(Exception):
+    def __init__(self, token: str) -> None:
+        self.token = token
+        super().__init__(f"审批项已决策: {token}")
+
+
+class ApprovalExpired(Exception):
+    def __init__(self, token: str) -> None:
+        self.token = token
+        super().__init__(f"审批项已过期: {token}")
+
+
+@dataclass(frozen=True)
+class ApprovalView:
+    """一条待决策项的只读视图（对外契约的 service 侧形态）。"""
+
+    token: str
+    task: str
+    product_id: str | None
+    status: str
+    created_at: str
+    expires_at: str
+    seconds_remaining: int
+    timeout_minutes: int
+    timeout_consequence: str
+    restored: bool
+    alerts: list[dict[str, Any]]
+    impact: dict[str, Any]
+
+
+def _impact(alerts: list[dict[str, Any]]) -> dict[str, Any]:
+    products = sorted(
+        {str(a.get("product_id")) for a in alerts if a.get("product_id")}
+    )
+    return {
+        "critical_count": sum(
+            1 for a in alerts if a.get("severity") == "critical"
+        ),
+        "total_count": len(alerts),
+        "products": products,
+    }
+
+
+def _pending_row(token: str) -> dict[str, Any] | None:
+    from tools.helpers import get_db
+
+    rows = get_db().execute(
+        "SELECT * FROM hitl_pending WHERE token = ?", (token,)
+    )
+    return rows[0] if rows else None
+
+
+class ApprovalService:
+    """审批用例：列表、详情、决策。
+
+    只认**本进程** registry 里的待决策项。``hitl_pending`` 里状态仍是 pending
+    但内存里没有的项，说明它由另一个进程持有（Web 管理台与 API 是两个进程），
+    这里不抢着 resume ——否则两边同时 resume 同一个 checkpoint。这类 token
+    按“不在本进程”处理，由持有方继续负责。
+    """
+
+    def __init__(self, registry: PendingRegistry) -> None:
+        self.registry = registry
+
+    def list_pending(self) -> list[ApprovalView]:
+        return [self._view(run) for run in self.registry.list_pending()]
+
+    def get(self, token: str) -> ApprovalView:
+        run = self.registry.get(token)
+        if run is None:
+            self._raise_for_missing(token)
+        return self._view(run)
+
+    def decide(
+        self,
+        token: str,
+        decision: str,
+        *,
+        alert_ids: list[int] | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """提交决策。
+
+        ``alert_ids`` 省略（或空）表示整批；给了则只对这些告警生效，其余按
+        approve 放行——这就是「拒 critical 不连坐同批 warning」的表达方式。
+        """
+        run = self.registry.get(token)
+        if run is None:
+            self._raise_for_missing(token)
+
+        ids = [int(i) for i in (alert_ids or [])]
+        if ids:
+            batch = "approve"
+            overrides = {str(i): decision for i in ids}
+        else:
+            batch = decision
+            overrides = None
+
+        resolved = self.registry.decide(
+            token,
+            batch,
+            alert_decisions=overrides,
+            decided_by="api",
+            reason=reason,
+        )
+        if resolved is None:
+            # 并发：另一个请求已经把它 pop 走了
+            raise ApprovalAlreadyDecided(token)
+
+        from service import jobstore
+
+        row = jobstore.find_run_by_thread(run.thread_id)
+        return {
+            "token": token,
+            "decision": decision,
+            "status": "approved" if decision == "approve" else "rejected",
+            "run_id": row["run_id"] if row else None,
+            "run_status": (
+                jobstore.to_public_status(row["status"]) if row else None
+            ),
+        }
+
+    # --- 内部 -------------------------------------------------------------
+
+    def _raise_for_missing(self, token: str) -> None:
+        row = _pending_row(token)
+        if row is None:
+            raise ApprovalNotFound(token)
+        if row["status"] == "expired":
+            raise ApprovalExpired(token)
+        if row["status"] in ("approved", "rejected"):
+            raise ApprovalAlreadyDecided(token)
+        # 仍是 pending 但不在本进程：由持有它的进程负责决策
+        raise ApprovalNotFound(
+            token, f"审批项不在本进程的待决策队列中（可能由另一个进程持有）: {token}"
+        )
+
+    def _view(self, run: PendingRun) -> ApprovalView:
+        now = datetime.now()
+        seconds = max(0, int((run.deadline - now).total_seconds()))
+        minutes = self.registry.timeout_minutes
+        return ApprovalView(
+            token=run.token,
+            task=run.task,
+            product_id=run.product_id,
+            status="pending",
+            created_at=run.created_at.isoformat(timespec="seconds"),
+            expires_at=run.deadline.isoformat(timespec="seconds"),
+            seconds_remaining=seconds,
+            timeout_minutes=minutes,
+            timeout_consequence=(
+                f"超过 {minutes} 分钟未确认将自动拒绝并留痕；被拒的 critical "
+                "不会发送通知，同批 warning / info 仍按原路径送达。"
+            ),
+            restored=run.restored,
+            alerts=list(run.alerts),
+            impact=_impact(run.alerts),
+        )

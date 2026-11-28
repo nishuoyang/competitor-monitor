@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -52,6 +53,14 @@ class QueueFull(RunServiceError):
     def __init__(self, capacity: int) -> None:
         self.capacity = capacity
         super().__init__(f"线程池已满（容量 {capacity}），请稍后重试")
+
+
+class IdempotencyConflict(RunServiceError):
+    """同一个 Idempotency-Key 配了不同的请求体。"""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        super().__init__("idempotency key reused with different payload")
 
 
 @dataclass(frozen=True)
@@ -217,12 +226,56 @@ class RunService:
         task: str | None = None,
         hitl_policy: str | None = None,
     ) -> RunRecord:
+        record, _created = self.submit_once(
+            product_id=product_id, task=task, hitl_policy=hitl_policy
+        )
+        return record
+
+    def submit_once(
+        self,
+        *,
+        product_id: str | None = None,
+        task: str | None = None,
+        hitl_policy: str | None = None,
+        idempotency_key: str | None = None,
+        request_hash: str | None = None,
+        _heal: bool = True,
+    ) -> tuple[RunRecord, bool]:
+        """提交一次巡检，返回 ``(record, created)``。
+
+        ``created=False`` 表示命中了幂等键：返回的是先到者的 run，调用方应回
+        200 而不是 202。并发同 key 由 ``api_idempotency`` 的 UNIQUE + 条件
+        UPSERT 裁决，不用进程内锁（多 worker 下会失效）。
+        """
         if not self.runner.has_capacity():
             raise QueueFull(self.runner.capacity)
 
         resolved_task, resolved_pid = self._resolve_target(product_id, task)
         run_id = new_run_id()
         thread_id = thread_id_for(run_id)
+
+        if idempotency_key:
+            jobstore.purge_expired_idempotency()
+            claimed, created = jobstore.record_idempotency(
+                idempotency_key, run_id, request_hash or ""
+            )
+            if not created:
+                if claimed.request_hash != (request_hash or ""):
+                    raise IdempotencyConflict(idempotency_key)
+                existing = self._wait_for_run(claimed.run_id)
+                if existing is not None:
+                    return existing, False
+                if _heal:
+                    # 先到者在 claim 之后、落行之前失败：键指向不存在的 run。
+                    # 丢掉这个键重来一次，避免 24h 内所有重试都拿到空 run。
+                    jobstore.forget_idempotency(idempotency_key)
+                    return self.submit_once(
+                        product_id=product_id, task=task, hitl_policy=hitl_policy,
+                        idempotency_key=idempotency_key,
+                        request_hash=request_hash, _heal=False,
+                    )
+                raise RunNotFound(claimed.run_id)
+
         jobstore.create_run(
             run_id=run_id,
             thread_id=thread_id,
@@ -241,8 +294,27 @@ class RunService:
         except QueueFull:
             # 只在 created 态删除，保证不会误删已经开始执行的作业
             jobstore.delete_run(run_id)
+            if idempotency_key:
+                jobstore.forget_idempotency(idempotency_key)
             raise
-        return self.get(run_id)
+        except Exception:
+            if idempotency_key:
+                jobstore.forget_idempotency(idempotency_key)
+            jobstore.mark_failed(run_id, "提交到执行器失败")
+            raise
+        return self.get(run_id), True
+
+    @staticmethod
+    def _wait_for_run(run_id: str, timeout: float = 2.0) -> RunRecord | None:
+        """等先到者把 run 行落库；并发同 key 时输家可能早于赢家读到。"""
+        deadline = time.monotonic() + timeout
+        while True:
+            row = jobstore.get_run(run_id)
+            if row is not None:
+                return jobstore.to_run_record(row)
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.02)
 
     @staticmethod
     def _resolve_target(

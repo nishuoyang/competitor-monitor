@@ -386,6 +386,23 @@ def purge_expired_idempotency(*, ttl_hours: int | None = None) -> int:
     return len(rows)
 
 
+def forget_idempotency(key: str) -> None:
+    """丢弃一个幂等键（run 创建失败或键指向不存在的 run 时自愈用）。"""
+    get_db().execute("DELETE FROM api_idempotency WHERE key = ?", (key,))
+
+
+def find_run_by_thread(thread_id: str) -> dict[str, Any] | None:
+    """按 checkpoint thread 找 run（审批记录只带 thread_id，不带 run_id）。"""
+    if not thread_id:
+        return None
+    rows = get_db().execute(
+        "SELECT * FROM agent_runs WHERE thread_id = ? "
+        "ORDER BY created_at DESC LIMIT 1",
+        (thread_id,),
+    )
+    return rows[0] if rows else None
+
+
 def readiness() -> Readiness:
     """``/readyz`` 的判定：数据库可达且 schema 已迁移到当前版本。
 
