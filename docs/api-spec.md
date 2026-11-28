@@ -432,7 +432,7 @@ CREATE INDEX IF NOT EXISTS idx_api_idempotency_created ON api_idempotency(create
 ### 10.1 先看清工作区现状
 
 ```bash
-cd /e/AiProject/competitor-monitor
+cd <repo>
 git status --short
 git log --oneline -5
 ```
@@ -459,7 +459,7 @@ git checkout -b feat/service-api
 **保险二 · 目录快照（不依赖 git）**
 
 ```bash
-robocopy "E:\AiProject\competitor-monitor" "E:\AiProject\_backups\competitor-monitor-20261128-pre-api" /E /XD .venv __pycache__ .pytest_cache .pytest-tmp-codex .ruff_cache /XF *.pyc /R:1 /W:1 /NFL /NDL
+robocopy "<repo>" "<backup-root>\competitor-monitor-<date>-pre-api" /E /XD .venv __pycache__ .pytest_cache .pytest-tmp-codex .ruff_cache /XF *.pyc /R:1 /W:1 /NFL /NDL
 ```
 
 排除项说明：
@@ -475,11 +475,11 @@ robocopy "E:\AiProject\competitor-monitor" "E:\AiProject\_backups\competitor-mon
 验证快照可用：
 
 ```bash
-ls "E:\AiProject\_backups\competitor-monitor-20261128-pre-api"
-test -f "E:\AiProject\_backups\competitor-monitor-20261128-pre-api\storage\database.py" && echo "snapshot ok"
+ls "<backup-root>\competitor-monitor-<date>-pre-api"
+test -f "<backup-root>\competitor-monitor-<date>-pre-api\storage\database.py" && echo "snapshot ok"
 ```
 
-> 备份落在 `E:\AiProject\_backups\`，不要放 C 盘，也不要放项目内部（会被下一次 `robocopy /E` 递归复制进去）。
+> 备份落在项目目录之外的独立备份位置（如 `<backup-root>`），不要放 C 盘，也不要放项目内部（会被下一次 `robocopy /E` 递归复制进去）。
 
 ### 10.3 增量提交节奏
 
