@@ -15,6 +15,15 @@ from typing import Any
 
 import config
 
+# 编号迁移清单：只加列加表，编号单调递增且已发布的步骤不可回改。
+# SCHEMA_VERSION 由末项派生，避免「加了迁移却忘了升版本号」时 /readyz 误判就绪。
+_MIGRATIONS: tuple[tuple[int, str], ...] = (
+    (1, "_migrate_v1_eval_columns"),
+    (2, "_migrate_v2_run_metrics"),
+    (3, "_migrate_v3_api_columns"),
+)
+SCHEMA_VERSION = _MIGRATIONS[-1][0]
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS raw_data (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -204,7 +213,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     thread_id TEXT NOT NULL,
     task TEXT NOT NULL,
     product_id TEXT,
-    status TEXT NOT NULL,             -- created|running|paused|approved|rejected|done|failed
+    status TEXT NOT NULL,             -- created|running|paused|approved|rejected|done|failed|cancelled
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     tool_calls INTEGER NOT NULL DEFAULT 0,
@@ -286,14 +295,10 @@ class Database:
             "SELECT version FROM schema_version WHERE id = 1"
         ).fetchone()
         current = int(row["version"]) if row else 0
-        steps = (
-            (1, self._migrate_v1_eval_columns),
-            (2, self._migrate_v2_run_metrics),
-        )
-        for version, apply_step in steps:
+        for version, method_name in _MIGRATIONS:
             if version <= current:
                 continue
-            apply_step()
+            getattr(self, method_name)()
             self._conn.execute(
                 "INSERT INTO schema_version (id, version, applied_at) VALUES (1, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET version = excluded.version, "
@@ -327,6 +332,34 @@ class Database:
         )
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_eval_runs_run_id ON eval_runs(run_id)"
+        )
+
+    def _migrate_v3_api_columns(self) -> None:
+        """v3：服务 API 的加列加表（docs/api-spec.md 第 8 节）。
+
+        只加不删：旧代码读新库时多出的列会被忽略，因此代码回滚不必回滚数据库。
+        ``status`` 新增取值 ``cancelled`` 是 TEXT 列，无需 DDL，只由
+        ``service/jobstore.py`` 的状态映射与本文件注释同步语义。
+        """
+        self._add_columns(
+            "agent_runs",
+            (
+                ("source", "TEXT NOT NULL DEFAULT 'cli'"),
+                ("cancel_requested_at", "TEXT"),
+                ("idempotency_key", "TEXT"),
+            ),
+            self._conn,
+        )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS api_idempotency ("
+            "key TEXT PRIMARY KEY, "
+            "run_id TEXT NOT NULL, "
+            "request_hash TEXT NOT NULL, "
+            "created_at TEXT NOT NULL)"
+        )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_api_idempotency_created "
+            "ON api_idempotency(created_at)"
         )
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:

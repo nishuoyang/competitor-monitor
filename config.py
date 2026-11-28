@@ -116,6 +116,11 @@ NOTIFICATION_MESSAGE_MAX: int = 2000
 # --- Run identity & cost (P1-3 / P2-1) ---
 BASELINE_CONTEXT_MAX_VALUES: int = _int_env("BASELINE_CONTEXT_MAX_VALUES", 200, lo=1)
 
+# --- Service API (docs/api-spec.md 6.1) ---
+# 幂等键 / run 记录的保留时长。超过后幂等键可被重新占用，由 cleanup 清理。
+# 其余 /v1 配置（API_AUTH_ENABLED / API_KEYS）在阶段 4 接入。
+RUN_TTL_HOURS: int = _int_env("RUN_TTL_HOURS", 24, lo=1)
+
 # --- Data retention (P2-2) ---
 RAW_DATA_TTL_DAYS: int = _int_env("RAW_DATA_TTL_DAYS", 90, lo=1)
 
