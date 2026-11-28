@@ -339,3 +339,30 @@ def test_sse_unknown_run_is_404(client):
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "RUN_NOT_FOUND"
+
+
+def test_event_log_keeps_runs_isolated():
+    """不同 run 的事件各存各的桶，并发订阅不会串台。"""
+    from api.sse import EventLog
+
+    log = EventLog(window=100)
+    log.append("run-a", "status", {"status": "queued"})
+    log.append("run-b", "status", {"status": "running"})
+    log.append("run-a", "done", {"status": "succeeded"})
+
+    assert [e[2]["status"] for e in log.since("run-a", "0")] == [
+        "queued", "succeeded",
+    ]
+    assert [e[2]["status"] for e in log.since("run-b", "0")] == ["running"]
+
+
+def test_event_log_reports_out_of_window_cursor():
+    """游标滑出 100 条窗口时返回 None，调用方改发当前状态。"""
+    from api.sse import EventLog
+
+    log = EventLog(window=2)
+    for index in range(5):
+        log.append("run-a", "status", {"i": index})
+
+    assert log.since("run-a", "0") is None      # 1..3 已被挤出窗口
+    assert [e[2]["i"] for e in log.since("run-a", "3")] == [3, 4]
