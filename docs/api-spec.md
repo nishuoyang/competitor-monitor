@@ -167,7 +167,13 @@ queued ──► running ──► succeeded
 }
 ```
 
-`hitl_policy` 省略时读 `config.SCHEDULE_HITL_POLICY`，不新造语义。
+`hitl_policy` 省略时使用 **`web_queue`**（见下方实施记录）。
+
+> **实施记录（2026-11-28，阶段 4）**：默认值从 `config.SCHEDULE_HITL_POLICY`
+> 改为固定的 `web_queue`，**偏离本文原稿**。理由：`SCHEDULE_HITL_POLICY` 是给
+> 无人值守的调度器准备的（默认 `auto_approve`），对外接口如果也默认自动批准，
+> critical 告警会在没有任何人工确认的情况下直接推送——等于把 HITL 关掉。
+> 显式传 `auto_approve` 仍然允许，但必须是调用方的明确选择。
 
 > **已决定（2026-11-28）**：请求体不含 `max_steps`。ReAct 上限是
 > `agent/core.py` 的模块常量 `MAX_STEPS`，暴露成请求参数必须改 `agent/`，
@@ -218,6 +224,14 @@ X-Request-Id: 5f2c8a91
 | GET | `/v1/alerts` | 跨 run 检索（`days` / `severity` / `product_id`） |
 
 > 含 `product_id` 的端点继续用 **query 参数**而非路径参数。`github:facebook/react` 里的 `/` 会被 uvicorn 预解码，路径参数不可靠——这是 `webapp/api.py` 已有的结论，不要在 `/v1` 里重犯。
+
+> **实施记录（2026-11-28，阶段 4）**：停用落成
+> `DELETE /v1/products?product_id=...`。本节表格里写的是 `{product_id}` 路径
+> 参数，但本节末尾的硬约束说 product_id 一律走 query——两条冲突时以硬约束为准
+> （`github:facebook/react` 含 `/`，路径参数不可靠）。`GET /v1/products` 默认
+> `active_only=true`；`POST` 新建返 201、同 id 再提交视为更新返 200；
+> `DELETE` 返回 `{"product_id", "active": false}`，保留历史行。`/v1/alerts`
+> 结果上限沿用存储层的 200 条，没增加分页参数。
 
 > **实施记录（2026-11-28，阶段 2）**：`/runs/{id}/report` 与 `/runs/{id}/alerts`
 > 暂未实现。`reports` 与 `alerts` 两张表都没有 `run_id` 列，按 run 精确取数需要
@@ -352,6 +366,14 @@ data: {"code":"INTERNAL","message":"...","request_id":"..."}
 `WEB_AUTH_ENABLED` 默认关闭是因为它绑 `127.0.0.1`、面向本机浏览器；`/v1` 的定位是**给外部调用**，默认关闭等于默认裸奔。两者默认值相反不是不一致，是场景不同——这一条要写进 `config.py` 的注释里。
 
 多 key 不做 owner 映射，不做租户隔离：本项目的数据模型（`products` / `alerts` / `raw_data`）没有 tenant 维度，硬加会污染存储层。
+
+> **实施记录（2026-11-28，阶段 4）**：守卫实现为 FastAPI 依赖，在
+> `create_app` 里统一挂到四个 `/v1` router 上，所以探针与 `/docs` 天然不过鉴权、
+> 也不进限流窗口。没配 `API_KEYS` 时**失败关闭**：一律 401 且消息里点明原因；
+> 要匿名访问必须显式 `API_AUTH_ENABLED=0`。限流阈值
+> `API_RATE_LIMIT_PER_MINUTE`（默认 120 次/分钟/客户端 IP），复用
+> `service/rate_limit.py` 的 `RateLimiter`——该类从 `webapp/security.py` 提出，
+> 两个应用共用一份实现（`api/` 不能反向 import `webapp/`）。
 
 ---
 
@@ -587,7 +609,7 @@ test -f "<backup-root>\competitor-monitor-<date>-pre-api\storage\database.py" &&
 | `tests/fixtures/openapi.json` | 新增 |
 | `webapp/api.py`、`webapp/hitl.py` | 改（降级为兼容层） |
 | `storage/database.py` | 改（迁移 v3） |
-| `config.py`、`.env.example` | 改（`API_AUTH_ENABLED` / `API_KEYS` / `RUN_TTL_HOURS`） |
+| `config.py`、`.env.example` | 改（`API_AUTH_ENABLED` / `API_KEYS` / `API_RATE_LIMIT_PER_MINUTE` / `RUN_TTL_HOURS`） |
 | `AGENTS.md`、`docs/project-overview.md` | 改（完成度与限制同步） |
 
 ---
