@@ -163,12 +163,16 @@ queued ──► running ──► succeeded
 {
   "product_id": "github:facebook/react",
   "task": null,
-  "hitl_policy": "web_queue",
-  "max_steps": 12
+  "hitl_policy": "web_queue"
 }
 ```
 
 `hitl_policy` 省略时读 `config.SCHEDULE_HITL_POLICY`，不新造语义。
+
+> **已决定（2026-11-28）**：请求体不含 `max_steps`。ReAct 上限是
+> `agent/core.py` 的模块常量 `MAX_STEPS`，暴露成请求参数必须改 `agent/`，
+> 与第 3 节非目标冲突。对外契约以实际能兑现的能力为准，`extra="forbid"`
+> 会对未知字段返回 400。
 
 响应头：
 
@@ -202,6 +206,12 @@ X-Request-Id: 5f2c8a91
 | GET | `/v1/alerts` | 跨 run 检索（`days` / `severity` / `product_id`） |
 
 > 含 `product_id` 的端点继续用 **query 参数**而非路径参数。`github:facebook/react` 里的 `/` 会被 uvicorn 预解码，路径参数不可靠——这是 `webapp/api.py` 已有的结论，不要在 `/v1` 里重犯。
+
+> **实施记录（2026-11-28，阶段 2）**：`/runs/{id}/report` 与 `/runs/{id}/alerts`
+> 暂未实现。`reports` 与 `alerts` 两张表都没有 `run_id` 列，按 run 精确取数需要
+> 迁移加列（v4），超出“只加 v3”的本期范围；用时间窗近似会取到别的 run 的产物，
+> 所以不做。`RunOut._links` 的 `report` / `alerts` 先返回 `null`——宁可字段为空，
+> 也不给客户端一个必然 404 的地址。
 
 ### 5.4 运维
 
@@ -272,6 +282,12 @@ data: {"code":"INTERNAL","message":"...","request_id":"..."}
 - 在本文档追加一节记录降级原因，**不要假装支持**。
 
 `Last-Event-ID` 支持重连续播：事件按 `run_id` + 递增序号缓存最近 100 条，超窗则从当前状态重发一条 `status`。
+
+> **实施记录（2026-11-28，阶段 2）**：按上述降级路径落地。
+> `api/sse.py` 只推 `status` / `hitl` / `done` / `error`；`tool_call` 级事件未实现
+> ——现有 agent 用 `graph.invoke` 一次跑完整张图，拿不到 LangGraph 的 custom
+> stream，改执行模型的风险高于收益。需要工具调用细节的客户端轮询
+> `GET /v1/runs/{run_id}` 补齐。这不是“暂未测到”，是**确定不做**。
 
 ### 6.4 错误封套与错误码
 
@@ -376,6 +392,14 @@ CREATE INDEX IF NOT EXISTS idx_api_idempotency_created ON api_idempotency(create
 `_migrate` 的 `steps` 追加 `(3, self._migrate_v3_api_columns)`，`schema_version` 升到 3。
 
 **为什么 `cancel` 不直接 kill 线程**：Python 线程无法安全中断。正确做法是置 `cancel_requested_at`，由 agent 图在下一个工具调用边界检查并 `return`，状态写 `cancelled`。这与 `core/cancellation.py` 的令牌思路一致（RAG 项目验证过），比强杀可靠。取消是**协作式**的，`POST /cancel` 返回 202 而非 200 就是这个原因。
+
+> **实施记录（2026-11-28，阶段 2）**：三种来源状态分别处理。
+> `queued`：单条 SQL 直接把 `created` 落成 `cancelled`（没有副作用）；
+> `running`：只置标记，由 `cancel_check` 在每次 ReAct 迭代前判定；
+> `waiting_hitl`：**不 resume 图**（取消就是不再继续），而是关闭 `hitl_pending`
+> 待决策项（`decided_by='api'`）并把 run 置 `cancelled`——否则超时循环会把它
+> resume 成 `rejected`，覆盖终态。`Agent.resume()` 另有一道保护：状态已是
+> `cancelled` 时不改写，避免取消与超时并发时被翻回去。
 
 ---
 
