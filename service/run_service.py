@@ -17,7 +17,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable
 
-import config
 from service import jobstore
 from service.approval_service import PendingRegistry, pending_approval_for_thread
 from service.jobstore import RunRecord, RunSource, RunStatus
@@ -29,6 +28,13 @@ logger = logging.getLogger(__name__)
 
 #: 无状态的产品查询入口（每次调用都走进程内 DB 单例）。
 _PRODUCTS = ProductService()
+
+#: ``/v1`` 提交的作业默认 HITL 策略。
+#:
+#: 刻意**不**复用 ``SCHEDULE_HITL_POLICY``：那是给无人值守的调度器准备的
+#: （默认 auto_approve）。对外接口如果也默认自动批准，critical 告警会在没有
+#: 任何人工确认的情况下直接推送——等于把 HITL 关掉。偏离理由见 api-spec 5.1。
+API_DEFAULT_HITL_POLICY = "web_queue"
 
 __all__ = [
     "IdempotencyConflict",
@@ -299,7 +305,7 @@ class RunService:
                 thread_id=thread_id,
                 task=resolved_task,
                 product_id=resolved_pid,
-                hitl_policy=hitl_policy or config.SCHEDULE_HITL_POLICY,
+                hitl_policy=hitl_policy or API_DEFAULT_HITL_POLICY,
             )
         except QueueFull:
             # 只在 created 态删除，保证不会误删已经开始执行的作业
@@ -439,7 +445,7 @@ class RunService:
                     thread_id=row["thread_id"],
                     task=row["task"],
                     product_id=row["product_id"],
-                    hitl_policy=config.SCHEDULE_HITL_POLICY,
+                    hitl_policy=API_DEFAULT_HITL_POLICY,
                 )
                 recovered += 1
             except QueueFull:

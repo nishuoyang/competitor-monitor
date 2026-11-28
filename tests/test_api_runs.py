@@ -11,6 +11,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+import config
 from api.app import create_app
 from tools.helpers import get_db
 from tools.registry import register_product
@@ -77,7 +78,9 @@ class StubAgent:
 
 
 @pytest.fixture
-def client(tmp_db):
+def client(tmp_db, monkeypatch):
+    # 这些用例测的是作业语义，鉴权由 test_api_auth.py 单独覆盖
+    monkeypatch.setattr(config, "API_AUTH_ENABLED", False)
     with TestClient(create_app()) as c:
         yield c
 

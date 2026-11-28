@@ -11,6 +11,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+import config
 from api.app import create_app
 from service import jobstore
 from tools.helpers import get_db
@@ -60,7 +61,8 @@ def _critical(alert_id: int, product_id: str = "ecommerce:P1") -> dict:
 
 
 @pytest.fixture
-def client(tmp_db):
+def client(tmp_db, monkeypatch):
+    monkeypatch.setattr(config, "API_AUTH_ENABLED", False)
     with TestClient(create_app()) as c:
         yield c
 

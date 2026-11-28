@@ -7,18 +7,18 @@ WEB_AUTH_ENABLED=1 + WEB_AUTH_TOKEN 即全部生效。绝不默认开放在公�
 - token: X-Web-Token 头（或 cm_token cookie）
 - CSRF: 双提交 cookie，写操作必须带 X-CSRF-Token 且与 cm_csrf cookie 一致
 - 限流: 每客户端 IP 每分钟请求数上限，超限返回 429
+
+``RateLimiter`` 已移到 ``service/rate_limit.py``，与 ``/v1`` 共用一份实现；
+这里保留导入以维持既有引用。
 """
 
 from __future__ import annotations
-
-import threading
-import time
-from collections import defaultdict, deque
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 import config
+from service.rate_limit import RateLimiter
 
 AUTH_HEADER = "X-Web-Token"
 CSRF_HEADER = "X-CSRF-Token"
@@ -26,26 +26,15 @@ CSRF_COOKIE = "cm_csrf"
 TOKEN_COOKIE = "cm_token"
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
-
-class RateLimiter:
-    """Thread-safe sliding-window limiter (per client key)."""
-
-    def __init__(self, per_minute: int) -> None:
-        self.per_minute = max(int(per_minute), 1)
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
-        self._lock = threading.Lock()
-
-    def allow(self, key: str, now: float | None = None) -> bool:
-        moment = now if now is not None else time.monotonic()
-        cutoff = moment - 60.0
-        with self._lock:
-            hits = self._hits[key]
-            while hits and hits[0] < cutoff:
-                hits.popleft()
-            if len(hits) >= self.per_minute:
-                return False
-            hits.append(moment)
-            return True
+__all__ = [
+    "AUTH_HEADER",
+    "CSRF_COOKIE",
+    "CSRF_HEADER",
+    "RateLimiter",
+    "TOKEN_COOKIE",
+    "WRITE_METHODS",
+    "install_security",
+]
 
 
 def _client_key(request: Request) -> str:

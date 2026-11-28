@@ -118,8 +118,16 @@ BASELINE_CONTEXT_MAX_VALUES: int = _int_env("BASELINE_CONTEXT_MAX_VALUES", 200, 
 
 # --- Service API (docs/api-spec.md 6.1) ---
 # 幂等键 / run 记录的保留时长。超过后幂等键可被重新占用，由 cleanup 清理。
-# 其余 /v1 配置（API_AUTH_ENABLED / API_KEYS）在阶段 4 接入。
 RUN_TTL_HOURS: int = _int_env("RUN_TTL_HOURS", 24, lo=1)
+
+# --- Service API security (docs/api-spec.md 6.5) ---
+# /v1 面向外部调用方：鉴权**默认开启**，且没配 API_KEYS 时失败关闭（一律 401），
+# 绝不默默放行。这与 WEB_AUTH_ENABLED 默认关闭是相反的选择——那边绑
+# 127.0.0.1、面向本机浏览器；这边给任何调用方用。两者默认值不同不是不一致。
+API_AUTH_ENABLED: bool = _bool_env("API_AUTH_ENABLED", True)
+# 逗号分隔的多 key；只认证不区分身份（单机语义，不做多租户）。
+API_KEYS: str = os.getenv("API_KEYS", "")
+API_RATE_LIMIT_PER_MINUTE: int = _int_env("API_RATE_LIMIT_PER_MINUTE", 120, lo=1)
 
 # --- Data retention (P2-2) ---
 RAW_DATA_TTL_DAYS: int = _int_env("RAW_DATA_TTL_DAYS", 90, lo=1)

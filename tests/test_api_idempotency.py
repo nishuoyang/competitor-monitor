@@ -35,7 +35,8 @@ class StubAgent:
 
 
 @pytest.fixture
-def client(tmp_db):
+def client(tmp_db, monkeypatch):
+    monkeypatch.setattr(config, "API_AUTH_ENABLED", False)
     app = create_app()
     app.state.runner._agent_factory = lambda: StubAgent()
     with TestClient(app) as c:

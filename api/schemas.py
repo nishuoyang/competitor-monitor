@@ -211,6 +211,13 @@ class ProductListOut(BaseModel):
     count: int = 0
 
 
+class ProductStateOut(BaseModel):
+    """启停操作的结果（停用保留历史，不删行）。"""
+
+    product_id: str
+    active: bool
+
+
 class AlertNotificationOut(BaseModel):
     """一次通知发送尝试（审计用）。"""
 

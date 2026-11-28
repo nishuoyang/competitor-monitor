@@ -198,10 +198,16 @@ def test_delete_run_only_removes_queued_rows(tmp_db):
     assert jobstore.get_run(started) is not None
 
 
-def test_submit_does_not_alter_hitl_default(service, tmp_db, monkeypatch):
-    """hitl_policy 省略时读 config.SCHEDULE_HITL_POLICY，不新造语义。"""
+def test_submit_defaults_to_web_queue_not_the_scheduler_policy(
+    service, tmp_db, monkeypatch
+):
+    """``/v1`` 的默认策略是 web_queue。
+
+    不能复用 ``SCHEDULE_HITL_POLICY``：那是无人值守调度器的策略（默认
+    auto_approve），对外接口默认自动批准等于把 HITL 关掉。
+    """
     seen: list[str] = []
-    monkeypatch.setattr(config, "SCHEDULE_HITL_POLICY", "auto_reject")
+    monkeypatch.setattr(config, "SCHEDULE_HITL_POLICY", "auto_approve")
 
     original = service.runner.submit_run
 
@@ -211,4 +217,4 @@ def test_submit_does_not_alter_hitl_default(service, tmp_db, monkeypatch):
 
     monkeypatch.setattr(service.runner, "submit_run", spy)
     service.submit(task="策略检查")
-    assert seen == ["auto_reject"]
+    assert seen == ["web_queue"]

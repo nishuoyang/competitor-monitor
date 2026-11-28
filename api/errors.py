@@ -22,10 +22,16 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from api.deps import current_request_id, new_request_id
 from api.schemas import ErrorDetail, ErrorResponse
 
 logger = logging.getLogger(__name__)
+
+
+def _current_or_new_request_id() -> str:
+    """延迟导入 request id 工具：``deps`` 需要 ``ApiError``，模块级导入会成环。"""
+    from api.deps import current_request_id, new_request_id
+
+    return current_request_id() or new_request_id()
 
 
 class ErrorCode(StrEnum):
@@ -81,7 +87,7 @@ class ApiError(Exception):
         super().__init__(message)
 
     def to_response(self, request_id: str | None = None) -> JSONResponse:
-        rid = request_id or current_request_id() or new_request_id()
+        rid = request_id or _current_or_new_request_id()
         payload = ErrorResponse(
             error=ErrorDetail(
                 code=str(self.code),
@@ -100,7 +106,7 @@ class ApiError(Exception):
 def _request_id_for(request: Request) -> str:
     """优先取中间件写进 scope 的 id（500 时 contextvar 已重置）。"""
     state = request.scope.get("state") or {}
-    return str(state.get("request_id") or "") or current_request_id() or new_request_id()
+    return str(state.get("request_id") or "") or _current_or_new_request_id()
 
 
 def _validation_details(exc: RequestValidationError) -> dict[str, Any]:
