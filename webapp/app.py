@@ -10,9 +10,12 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from appstore_live.service import AppStoreLiveService
+from service.alert_service import AlertService
+from service.approval_service import ApprovalService, PendingRegistry
+from service.product_service import ProductService
+from service.run_service import RunService, TaskRunner
 from webapp import api, pages
 from webapp.appstore_scheduler import AppStoreLiveScheduler
-from webapp.hitl import PendingRegistry, TaskRunner
 from webapp.security import install_security
 
 BASE_DIR = Path(__file__).parent
@@ -35,6 +38,11 @@ def _asset_version(static_dir: Path) -> str:
 def create_app(scheduler_enabled: bool = True, timeout_minutes: int | None = None) -> FastAPI:
     registry = PendingRegistry(timeout_minutes=timeout_minutes)
     runner = TaskRunner(registry)
+    # 页面后盾与 /v1 共用同一批用例；webapp 只负责协议与模板。
+    run_service = RunService(runner, registry)
+    approval_service = ApprovalService(registry)
+    product_service = ProductService()
+    alert_service = AlertService()
     appstore_service = AppStoreLiveService()
     appstore_scheduler = AppStoreLiveScheduler(appstore_service)
 
@@ -75,6 +83,10 @@ def create_app(scheduler_enabled: bool = True, timeout_minutes: int | None = Non
     app = FastAPI(title="competitor-monitor web console", lifespan=lifespan)
     app.state.registry = registry
     app.state.runner = runner
+    app.state.run_service = run_service
+    app.state.approval_service = approval_service
+    app.state.product_service = product_service
+    app.state.alert_service = alert_service
     app.state.scheduler = None
     app.state.appstore_service = appstore_service
     app.state.appstore_scheduler = None

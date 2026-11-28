@@ -326,6 +326,7 @@ class ApprovalView:
     restored: bool
     alerts: list[dict[str, Any]]
     impact: dict[str, Any]
+    thread_id: str = ""
 
 
 def _impact(alerts: list[dict[str, Any]]) -> dict[str, Any]:
@@ -420,6 +421,36 @@ class ApprovalService:
             ),
         }
 
+    # --- 管理台（/api/*）需要的入口 ---------------------------------------
+
+    def list_decisions(self, limit: int = 50) -> list[dict[str, Any]]:
+        """审批审计视图：每条告警的决策、审批人、时间与原因。"""
+        from tools.helpers import get_db
+
+        return get_db().list_alert_decisions(limit)
+
+    def decide_console(
+        self,
+        token: str,
+        decision: str,
+        *,
+        alert_decisions: dict[str, str] | None = None,
+        decided_by: str = "web",
+        reason: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Web 管理台的决策入口：保留 ``alert_decisions`` 字典与自定义审批人。
+
+        返回 ``None`` 表示 token 不存在或已被处理——页面据此回 404，与迁移前
+        的行为一致。
+        """
+        return self.registry.decide(
+            token,
+            decision,
+            alert_decisions=alert_decisions,
+            decided_by=decided_by,
+            reason=reason,
+        )
+
     # --- 内部 -------------------------------------------------------------
 
     def _raise_for_missing(self, token: str) -> None:
@@ -455,4 +486,5 @@ class ApprovalService:
             restored=run.restored,
             alerts=list(run.alerts),
             impact=_impact(run.alerts),
+            thread_id=run.thread_id,
         )

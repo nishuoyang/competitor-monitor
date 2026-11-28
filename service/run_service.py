@@ -21,20 +21,30 @@ import config
 from service import jobstore
 from service.approval_service import PendingRegistry, pending_approval_for_thread
 from service.jobstore import RunRecord, RunSource, RunStatus
+from service.product_service import ProductNotFound, ProductService
 from tools.helpers import get_db
 from tools.run_context import new_run_id, thread_id_for
 
 logger = logging.getLogger(__name__)
 
+#: 无状态的产品查询入口（每次调用都走进程内 DB 单例）。
+_PRODUCTS = ProductService()
+
+__all__ = [
+    "IdempotencyConflict",
+    "ProductNotFound",
+    "QueueFull",
+    "RunApprovalView",
+    "RunNotFound",
+    "RunNotCancellable",
+    "RunService",
+    "RunServiceError",
+    "TaskRunner",
+]
+
 
 class RunServiceError(Exception):
     """服务层错误基类；由路由层翻译成 ApiError 与 HTTP 状态码。"""
-
-
-class ProductNotFound(RunServiceError):
-    def __init__(self, product_id: str) -> None:
-        self.product_id = product_id
-        super().__init__(f"产品不存在: {product_id}")
 
 
 class RunNotFound(RunServiceError):
@@ -326,10 +336,8 @@ class RunService:
         if not product_id:
             # schema 已拦住；这里是防御性兜底
             raise ValueError("product_id 与 task 至少提供一个")
-        product = _find_product(product_id)
-        from scheduler.job import build_check_task
-
-        return build_check_task(product), product["product_id"]
+        product = _PRODUCTS.require(product_id)
+        return _PRODUCTS.check_task(product), product["product_id"]
 
     # --- 查询 -------------------------------------------------------------
 
@@ -352,6 +360,27 @@ class RunService:
                 status=status, product_id=product_id, limit=limit
             )
         ]
+
+    # --- 管理台（/api/*）需要的视图与入口 ---------------------------------
+
+    @property
+    def running(self) -> int:
+        return self.runner.running
+
+    def list_rows(self, limit: int = 20) -> list[dict[str, Any]]:
+        """``/api/runs`` 用：保留内部状态原样，不做对外映射。"""
+        return jobstore.list_runs(limit=limit)
+
+    def recent_eval_runs(
+        self, *, days: int = 7, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        return get_db().recent_eval_runs(days=days, limit=limit)
+
+    def submit_console_check(self, product: dict[str, Any]):
+        """管理台的「立即巡检」：沿用旧语义，由 agent 自己创建 run 行。"""
+        return self.runner.submit_check(
+            _PRODUCTS.check_task(product), product_id=product["product_id"]
+        )
 
     def approval_for(self, record: RunRecord) -> RunApprovalView | None:
         if record.status is not RunStatus.WAITING_HITL:
@@ -421,11 +450,3 @@ class RunService:
         if recovered:
             logger.info("Re-enqueued %d queued run(s) after restart", recovered)
         return recovered
-
-
-def _find_product(product_id: str) -> dict[str, Any]:
-    """按 product_id 找注册表行；未注册的记录不算“找不到产品”。"""
-    for product in get_db().list_products(active_only=False):
-        if product["product_id"] == product_id:
-            return product
-    raise ProductNotFound(product_id)

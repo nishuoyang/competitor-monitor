@@ -7,7 +7,6 @@ uvicorn 会把 %2F 预解码为 /，github:facebook/react 这类含斜杠的 id
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -17,8 +16,14 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from appstore_live.service import AppStoreInputError
-from scheduler.job import build_check_task
-from tools import registry as registry_tools
+from service.alert_service import AlertService
+from service.approval_service import ApprovalService
+from service.product_service import (
+    InvalidProductArgs,
+    ProductNotFound,
+    ProductService,
+)
+from service.run_service import RunService
 from tools.helpers import get_db
 from webapp.schedule_store import load_schedule_settings, save_schedule_settings
 from webapp.scheduler_web import apply_web_schedule
@@ -26,11 +31,24 @@ from webapp.scheduler_web import apply_web_schedule
 router = APIRouter(prefix="/api")
 
 
-def _registry(request: Request):
-    return request.app.state.registry
+def _products(request: Request) -> ProductService:
+    return request.app.state.product_service
+
+
+def _alerts(request: Request) -> AlertService:
+    return request.app.state.alert_service
+
+
+def _runs(request: Request) -> RunService:
+    return request.app.state.run_service
+
+
+def _approvals(request: Request) -> ApprovalService:
+    return request.app.state.approval_service
 
 
 def _runner(request: Request):
+    """仅 Web 调度器重建触发器时还需要 runner 本身。"""
     return request.app.state.runner
 
 
@@ -42,38 +60,26 @@ def _appstore_scheduler(request: Request):
     return request.app.state.appstore_scheduler
 
 
-def _find_product(db, product_id: str) -> dict | None:
-    for r in db.list_products(active_only=False):
-        if r["product_id"] == product_id:
-            return r
-    return None
-
-
 # --- overview ---
 
 @router.get("/overview")
 def overview(request: Request):
-    db = get_db()
     today = datetime.now().date().isoformat() + "T00:00:00"
-    n_today = db.execute(
-        "SELECT COUNT(*) AS n FROM alerts WHERE created_at >= ?", (today,)
-    )[0]["n"]
-    pending = _registry(request).list_pending()
-    notif = db.notification_summary(7)
-    recent = db.query_alerts(days=7, limit=10)  # P2-2: 不再取 200 截 10
+    pending = _approvals(request).list_pending()
+    notif = _alerts(request).notification_summary(7)
     return {
-        "active_products": len(db.list_products(active_only=True)),
-        "today_alerts": n_today,
+        "active_products": len(_products(request).list(active_only=True)),
+        "today_alerts": _alerts(request).count_since(today),
         "pending_count": len(pending),
-        "pending": [{"token": r.token, "alerts": r.alerts} for r in pending],
+        "pending": [{"token": v.token, "alerts": v.alerts} for v in pending],
         "notification_7d": {
             "success_rate": notif.get("success_rate"),
             "total": notif.get("total_attempts"),
             "sent": notif.get("successful"),
         },
-        "recent_alerts": recent,
-        "recent_checks": db.recent_eval_runs(days=7, limit=10),
-        "running": _runner(request).running,
+        "recent_alerts": _alerts(request).recent(days=7, limit=10),
+        "recent_checks": _runs(request).recent_eval_runs(days=7, limit=10),
+        "running": _runs(request).running,
     }
 
 
@@ -122,107 +128,62 @@ class ProductCreate(BaseModel):
 
 
 @router.get("/products")
-def list_products_api(active_only: bool = False):
-    return registry_tools.list_products(active_only=active_only)
-
-
-def _validate_product_args(args: dict[str, Any] | None) -> None:
-    """P2-4: 产品注册参数不得夹带私网/元数据 URL 或异常结构。"""
-    if not args:
-        return
-    if len(args) > 20:
-        raise HTTPException(400, "args 参数过多（上限 20 个键）")
-    for key, value in args.items():
-        if not isinstance(key, str) or not re.match(
-            r"^[A-Za-z_][A-Za-z0-9_]{0,40}$", key
-        ):
-            raise HTTPException(400, f"args 参数键名不合法: {key!r}")
-        if isinstance(value, str) and re.search(
-            r"(^|_)(url|uri|host|endpoint|feed_url)($|_)", key, re.I
-        ):
-            from collectors.base import CollectorError
-            from collectors.web_utils import validate_http_url
-
-            try:
-                validate_http_url(value)
-            except CollectorError as exc:
-                raise HTTPException(
-                    400, f"args 参数 {key} 不是安全 URL: {exc}"
-                ) from exc
+def list_products_api(request: Request, active_only: bool = False):
+    # 响应体保持不变：页面依赖 {"products", "count"} 而不是裸数组
+    products = _products(request).list(active_only=active_only)
+    return {"products": products, "count": len(products)}
 
 
 @router.post("/products")
-def create_product(body: ProductCreate):
-    if ":" not in body.product_id:
-        raise HTTPException(
-            400, "product_id 应形如 source:xxx（如 github:facebook/react）"
-        )
-    _validate_product_args(body.args)
+def create_product(body: ProductCreate, request: Request):
     try:
-        return registry_tools.register_product(
+        return _products(request).register(
             body.product_id, body.source, body.metric, body.args
         )
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+    except InvalidProductArgs as exc:
+        raise HTTPException(400, str(exc))
 
 
 @router.post("/products/pause")
-def pause_product(product_id: str):
-    if not _find_product(get_db(), product_id):
-        raise HTTPException(404, f"产品不存在: {product_id}")
-    return registry_tools.unregister_product(product_id)
+def pause_product(product_id: str, request: Request):
+    try:
+        return _products(request).deactivate(product_id)
+    except ProductNotFound as exc:
+        raise HTTPException(404, str(exc))
 
 
 @router.post("/products/resume")
-def resume_product(product_id: str):
-    db = get_db()
-    row = _find_product(db, product_id)
-    if not row:
-        raise HTTPException(404, f"产品不存在: {product_id}")
-    db.upsert_product(product_id, row["source"], row["args"], row["metric"])
-    return {"active": True, "product_id": product_id}
+def resume_product(product_id: str, request: Request):
+    try:
+        return _products(request).reactivate(product_id)
+    except ProductNotFound as exc:
+        raise HTTPException(404, str(exc))
 
 
 @router.post("/products/check")
 def check_product(product_id: str, request: Request):
-    db = get_db()
-    row = _find_product(db, product_id)
-    if not row:
-        raise HTTPException(404, f"产品不存在: {product_id}")
-    _runner(request).submit_check(
-        build_check_task(row), product_id=row["product_id"]
-    )
+    try:
+        product = _products(request).require(product_id)
+    except ProductNotFound as exc:
+        raise HTTPException(404, str(exc))
+    _runs(request).submit_console_check(product)
     return {"submitted": True, "product_id": product_id}
 
 
 @router.post("/check-all")
 def check_all(request: Request):
-    products = get_db().list_products(active_only=True)
-    for p in products:
-        _runner(request).submit_check(
-            build_check_task(p), product_id=p["product_id"]
-        )
+    products = _products(request).list(active_only=True)
+    for product in products:
+        _runs(request).submit_console_check(product)
     return {"submitted": len(products)}
 
 
 @router.get("/products/series")
 def series_api(request: Request, product_id: str, days: int = 30):
-    db = get_db()
-    row = _find_product(db, product_id)
-    if not row:
-        raise HTTPException(404, f"产品不存在: {product_id}")
-    metric = row["metric"]
-    points = db.query_raw(product_id, metric, days)
-    baseline = db.get_baseline(product_id, metric, days)
-    return {
-        "product_id": product_id,
-        "metric": metric,
-        "points": [
-            {"collected_at": p["collected_at"], "value": p["value"]}
-            for p in points
-        ],
-        "baseline": baseline["value"] if baseline else None,
-    }
+    try:
+        return _products(request).series(product_id, days)
+    except ProductNotFound as exc:
+        raise HTTPException(404, str(exc))
 
 
 # --- App Store live ratings ---
@@ -313,54 +274,37 @@ class DecisionIn(BaseModel):
     decided_by: str = Field("web", max_length=32)
 
 
-def _run_impact(run) -> dict[str, Any]:
-    products = sorted({
-        str(a.get("product_id")) for a in run.alerts if a.get("product_id")
-    })
-    return {
-        "critical_count": sum(1 for a in run.alerts if a.get("severity") == "critical"),
-        "total_count": len(run.alerts),
-        "products": products,
-    }
-
-
 @router.get("/hitl/pending")
 def hitl_pending(request: Request):
-    registry = _registry(request)
-    minutes = registry.timeout_minutes
-    consequence = (
-        f"超过 {minutes} 分钟未确认将自动拒绝并留痕；被拒的 critical "
-        "不会发送通知，同批 warning / info 仍按原路径送达。"
-    )
     return {
         "pending": [
             {
-                "token": r.token,
-                "alerts": r.alerts,
-                "created_at": r.created_at.isoformat(),
-                "deadline": r.deadline.isoformat(),
-                "timeout_minutes": minutes,
-                "timeout_consequence": consequence,
-                "thread_id": r.thread_id,
-                "restored": r.restored,
-                "product_id": r.product_id,
-                "impact": _run_impact(r),
+                "token": v.token,
+                "alerts": v.alerts,
+                "created_at": v.created_at,
+                "deadline": v.expires_at,
+                "timeout_minutes": v.timeout_minutes,
+                "timeout_consequence": v.timeout_consequence,
+                "thread_id": v.thread_id,
+                "restored": v.restored,
+                "product_id": v.product_id,
+                "impact": v.impact,
             }
-            for r in registry.list_pending()
+            for v in _approvals(request).list_pending()
         ]
     }
 
 
 @router.get("/hitl/decisions")
-def hitl_decisions(limit: int = 50):
+def hitl_decisions(request: Request, limit: int = 50):
     """审计视图：每条告警的决策、审批人、时间与原因。"""
-    return {"decisions": get_db().list_alert_decisions(limit)}
+    return {"decisions": _approvals(request).list_decisions(limit)}
 
 
 @router.post("/hitl/{token}/decision")
 def hitl_decision(token: str, body: DecisionIn, request: Request):
     try:
-        result = _registry(request).decide(
+        result = _approvals(request).decide_console(
             token,
             body.decision,
             alert_decisions=body.alert_decisions,
@@ -376,9 +320,9 @@ def hitl_decision(token: str, body: DecisionIn, request: Request):
 # --- observability (P2-1) --------------------------------------------------
 
 @router.get("/runs")
-def runs_api(limit: int = 20):
+def runs_api(request: Request, limit: int = 20):
     """Recent runs with real cost/latency/tool-call metrics."""
-    return {"runs": get_db().list_agent_runs(limit)}
+    return {"runs": _runs(request).list_rows(limit)}
 
 
 def healthz(request: Request):
@@ -391,7 +335,7 @@ def healthz(request: Request):
     except Exception:  # noqa: BLE001 — health check must never raise
         db_ok = False
         version_rows = []
-    runs = db.list_agent_runs(limit=1) if db_ok else []
+    runs = _runs(request).list_rows(1) if db_ok else []
     return {
         "status": "ok" if db_ok else "degraded",
         "db": {
@@ -399,7 +343,7 @@ def healthz(request: Request):
             "schema_version": version_rows[0]["version"] if version_rows else None,
         },
         "scheduler": {"active": request.app.state.scheduler is not None},
-        "pending_hitl": len(_registry(request).list_pending()),
+        "pending_hitl": len(_approvals(request).list_pending()),
         "latest_run": runs[0] if runs else None,
     }
 
@@ -495,11 +439,23 @@ def report_detail(report_id: str):
 # --- alerts / notifications ---
 
 @router.get("/alerts")
-def alerts_api(days: int = 7, severity: str | None = None, product_id: str | None = None):
-    return {"alerts": get_db().query_alerts(days, severity, product_id)}
+def alerts_api(
+    request: Request,
+    days: int = 7,
+    severity: str | None = None,
+    product_id: str | None = None,
+):
+    return {
+        "alerts": _alerts(request).list(
+            days=days, severity=severity, product_id=product_id
+        )
+    }
 
 
 @router.get("/notifications")
-def notifications_api(days: int = 7):
-    db = get_db()
-    return {"summary": db.notification_summary(days), "logs": db.query_notifications(days)}
+def notifications_api(request: Request, days: int = 7):
+    service = _alerts(request)
+    return {
+        "summary": service.notification_summary(days),
+        "logs": service.notification_logs(days),
+    }
