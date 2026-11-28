@@ -224,7 +224,7 @@ Web 管理台提供独立的 `/appstore` 页面，与 Agent 巡检链路分开�
 ## 🧪 测试
 
 ```bash
-python -m pytest              # 346 项本地测试通过，另 8 项网络测试默认跳过
+python -m pytest              # 484 项本地测试通过，另 8 项网络测试默认跳过
 python -m pytest -m network   # 真实 API / Feed / Sitemap / JSON-LD
 python -m scripts.eval_alert_quality   # 告警质量基准：均值 vs EWMA 的 precision/recall/误报率
 ```
@@ -233,7 +233,7 @@ python -m scripts.eval_alert_quality   # 告警质量基准：均值 vs EWMA 的
 当前状态与验证基线见 [docs/project-overview.md](docs/project-overview.md)。
 
 > **当前完成度（2026-11-09）**：优化方案「四、优化项」P0-1~3、P1-1~6、P2-1~6 共 15 项已按阶段 0→3 全部交付；
-> 19 个 LLM 可见工具 + 2 个仅内部通知工具；346 项本地测试 + 8 项网络测试。
+> 19 个 LLM 可见工具 + 2 个仅内部通知工具；484 项本地测试 + 8 项网络测试。
 > 工具数量由 `tests/test_stage0_consistency.py::test_notifier_tools_are_invisible_in_real_code`
 > 锁定，新增工具需同步更新本文件、`AGENTS.md` 与 `CLAUDE.md`。
 
@@ -304,7 +304,7 @@ competitor-monitor/
 ├── storage/                 # SQLite 封装（18 张表，含 schema_version 版本化迁移）
 ├── scheduler/               # APScheduler
 ├── templates/               # Jinja2 报告模板（md + html）
-├── tests/                   # pytest（354 项：346 项本地 + 8 项网络测试）
+├── tests/                   # pytest（492 项：484 项本地 + 8 项网络测试）
 └── .github/workflows/       # GitHub Actions CI
 ```
 

@@ -14,13 +14,16 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ```bash
 pip install -r requirements.txt      # 安装依赖
-cp .env.example .env                 # 首次配置（填入 OPENAI_API_KEY）
+cp .env.example .env                 # 首次配置（填入 OPENAI_API_KEY；/v1 还需 API_KEYS）
 python main.py --repo "facebook/react" --check   # 手动巡检一个仓库（主入口）
 python main.py --task "..."          # 自由任务
 python main.py --schedule            # 定时巡检（默认每日，可 --interval-minutes N）
 python main.py --serve               # Web 管理台（本地 HITL + 调度）
-python -m pytest                     # 默认 346 项本地测试，8 项网络测试跳过
+uvicorn api.app:create_app --factory --port 8080 # 对外 REST API（/v1，默认要 API Key）
+docker compose up -d                 # 容器化起 API（数据挂载 ./data）
+python -m pytest                     # 默认 484 项本地测试，8 项网络测试跳过
 python -m pytest -m network          # 真实 API / Feed / Sitemap / JSON-LD
+python -m scripts.dump_openapi       # 契约变更后重生成 OpenAPI 快照
 ```
 
 测试使用 pytest。默认测试不访问真实外部服务；端到端验证仍需运行 `python main.py --repo ... --check`。完整状态见 `docs/project-overview.md`。
@@ -57,6 +60,23 @@ Web 管理台（webapp/，python main.py --serve）：
   （固定时钟锚点或 SCHEDULE_START_NOW=1 的启动分钟锚点，均按整分钟对齐）。
   Web 概览页可在前端保存定时设置：写入 scheduler_settings 表并调用
   apply_web_schedule() 即时重建调度任务；CLI --schedule 仍读 env/CLI 参数。
+
+### 对外 REST API（api/ + service/）
+
+```
+HTTP → api/      只做协议转换：API Key 鉴权、限流、request_id、错误封套、schema
+     → service/  用例编排：run 生命周期、审批、产品、告警、幂等、状态映射
+     → tools/ storage/ scheduler/   既有确定性实现（业务逻辑未改）
+```
+
+- **分层硬约束**：`api/` 只能 import `service/`，由 `tests/test_api_layer_boundary.py` 扫 AST 守住；`webapp/api.py` 也改调 `service/`，`webapp/hitl.py` 只剩兼容导入。`RateLimiter` 在 `service/rate_limit.py`（api 不能反向 import webapp）
+- **状态映射**：`agent_runs.status` 内部枚举**不改**，`service/jobstore.py::to_public_status` 映射成 queued/running/waiting_hitl/succeeded/failed/cancelled；`rejected` 刻意映射为 `succeeded`（拒的是"发通知"，不是巡检本身）
+- **预创建 run 行**：`POST /v1/runs` 先写 `status='created'` 再入队，提交返回的 run_id 立刻可查；worker 用 `Database.start_agent_run()` 的 `ON CONFLICT` 把它翻成 running，保留预创建时的 created_at/source/idempotency_key
+- **协作式取消**：置 `cancel_requested_at` 后由 `Agent.run(cancel_check=...)` 在每个 ReAct 迭代前检查；`waiting_hitl` 的取消不 resume 图，只关闭 `hitl_pending`（否则超时循环会把终态改写成 rejected）
+- **幂等**：`api_idempotency` 表 + 条件 UPSERT（UNIQUE 由 SQLite 单写者保证）；同 key 并发只产生 1 个 run，重放返回 200 + 同一 run_id，异体返回 400
+- **鉴权**：`API_AUTH_ENABLED` 默认 True；没配 `API_KEYS` 时**失败关闭**。守卫是挂在 `/v1` router 上的 FastAPI 依赖，所以 `/livez` `/readyz` `/docs` 不受影响
+- **SSE 是降级实现**：只推 status/hitl/done/error，没有 tool_call 级事件（`graph.invoke` 拿不到 custom stream）；细节靠轮询 `GET /v1/runs/{id}`
+- 契约变更后跑 `python -m scripts.dump_openapi`；`tests/test_api_openapi_snapshot.py` 会拦住静默漂移
 
 ### 工具注册机制（P1-4 起收敛到单一 ToolRegistry）
 
@@ -105,7 +125,7 @@ Web 管理台（webapp/，python main.py --serve）：
 - **GitHub release 告警规则**（prompt 规则 3）：采集后用 `compare_version_change`（`tools/baseline.py`，确定性版本比较，与上一次观测比）判定——upgrade → info 级告警（`alert_type="version_upgrade"`）；downgrade → critical（`version_drop`）；same/first → 不告警；unknown → LLM 目测。**注意 `get_baseline` 包含刚采集的当前值，无法检出升级**，GitHub release 巡检必须用 `compare_version_change`。info 级直通 notify，不走 HITL
 - 告警去重（P1-5）：`create_alert` 调 `Database.create_alert_atomic()`，SELECT + INSERT + 升级在**单事务单锁**内完成，4 线程并发只产生 1 行；同 product+type 在 `DEDUP_WINDOW_HOURS`（默认24h）内去重。负价 / 缺失 / 极端跳变由 `tools/data_quality.py` 在入库前拒收并写 `data_quality`；`compare_metrics` 基线为 0 时不再输出 Infinity
 - 当前已实现：CLI/Web APScheduler、Jinja2 Markdown/HTML 报告、Isolation Forest 离群检测、SQLite checkpoint 恢复、通知审计、运行评估、告警解释和 App Store 实时评分
-- 当前限制：Web 无鉴权且只应绑定 `127.0.0.1`；外部搜索 provider 默认关闭；pending HITL 可跨重启恢复但依赖 checkpoint 未被清理；没有容器化和生产部署编排
+- 当前限制：Web 管理台鉴权默认关闭（`WEB_AUTH_ENABLED=0`），只应绑定 `127.0.0.1`；`/v1` 的 SSE 只有 status/hitl/done/error（无 tool_call），`/runs/{id}/report` 与 `/alerts` 未实现（表缺 `run_id`）；run 无租约，kill 后 `running` 不自动收敛；外部搜索 provider 默认关闭；pending HITL 可跨重启恢复但依赖 checkpoint 未被清理；已有 `Dockerfile` + `docker compose`（单机单实例），但没有生产编排 / 集中式日志
 - 阶段 2 已补：`/healthz` + `/api/runs` 真实成本指标、`schema_version` 版本化迁移（WAL + busy_timeout）、`query_alerts` 批量消 N+1、`query_raw(limit=)` 与 `cleanup_raw_data()` TTL、`scheduler_runs` 执行/补跑记录与显式 job_defaults、CLI/Web 共用 `SCHEDULE_HITL_POLICY`；`get_baseline(mode="ewma")` 为可选灰度，均值默认语义不变；`python -m scripts.eval_alert_quality` 可复跑 golden set
 - 阶段 3 已补：出站 SSRF 防护（私网/回环/元数据 IP 拒绝、禁重定向、2 MiB 上限、可选 allowlist）、`webapp/security.py` 可选 token 鉴权 + CSRF + 限流（默认关闭）、`config.py` 校验层（`ConfigError` 带字段名）与死配置清理、3 篇 ADR + README Mermaid 图、`pytest.ini --strict-markers`、CI coverage/ruff/mypy/timeout 门禁、GitHub 采集器离线套件与通知签名变异测试
 

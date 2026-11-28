@@ -4,7 +4,7 @@
 需要快速回答“这是什么系统、怎么组织、怎么跑、怎么验证、现在做到哪了”时，先读本文，
 再按需要进入 README、架构代码或专项文档。
 
-最后核对日期：2026-11-09（阶段 0 / 1 / 2 / 3 全部优化项已实施）。
+最后核对日期：2026-11-28（阶段 0–4 优化项 + API 服务化改造已实施）。
 
 ## 一句话定义
 
@@ -24,6 +24,7 @@ competitor-monitor 是一个多源竞品监控 Agent：LLM 只负责决策和编
 - 在 `/reports` 查看历次巡检报告列表、隔离预览与「本次 vs 上次」差异；历史报告首次访问时自动回填索引。
 - HITL 决策按告警粒度审批，重启后可恢复，approve / reject / 超时均写入 `alert_decisions` 审计表。
 - 每次巡检有独立 `run_id` 与状态机；`/healthz` 与 `/api/runs` 可查延迟、工具调用数与 token 成本；`python -m scripts.eval_alert_quality` 离线回放告警质量基准。
+- 通过 `/v1` 异步提交巡检（立即返回 202 + `Location`）、查询/取消 run、订阅 SSE 事件、用 HTTP 处理审批；`/v1` 默认要求 API Key，`Idempotency-Key` 保证调度重试不重复巡检。
 
 ## 系统如何组织
 
@@ -38,6 +39,8 @@ competitor-monitor 是一个多源竞品监控 Agent：LLM 只负责决策和编
 | 持久化 | `storage/database.py` | SQLite 表、查询、摘要、迁移和线程锁 |
 | 定时调度 | `scheduler/` | CLI/Web 共用触发器策略与巡检任务构造 |
 | Web 管理台 | `webapp/` | FastAPI 页面、JSON API、后台任务、Web HITL、调度设置 |
+| 对外 REST API | `api/` | `/v1` 路由、API Key 鉴权与限流、错误封套、SSE；只 import `service/` |
+| 应用服务 | `service/` | run / 审批 / 产品 / 告警用例，`TaskRunner`、`PendingRegistry`、幂等与状态映射 |
 | App Store 实时链路 | `appstore_live/` | 30 秒采集、5 分钟聚合、窗口查询和降采样 |
 | 报告模板 | `templates/` | Jinja2 Markdown/HTML 报告 |
 | 测试与 CI | `tests/`、`.github/workflows/ci.yml` | 离线回归、网络测试、Python 3.10/3.12 CI |
@@ -110,6 +113,21 @@ python main.py --serve
 
 默认地址是 `http://127.0.0.1:8000`。主要页面：`/` 概览、`/products` 产品、`/alerts` 告警与 HITL 决策卡、`/reports` 报告列表与预览、`/notifications` 通知审计、`/appstore` 实时评分。当前没有登录鉴权，不应绑定到公网地址。
 
+对外 REST API（`/v1`，与上面的管理台是两个独立应用）：
+
+```bash
+# .env 里先设置 API_KEYS（逗号分隔多个）；默认开启鉴权，没配 key 时一律 401
+uvicorn api.app:create_app --factory --port 8080
+curl -H "X-API-Key: <key>" http://127.0.0.1:8080/v1/runs
+```
+
+容器化（单机单实例，数据落在宿主机 `./data`）：
+
+```bash
+docker compose up -d          # 起 API，8080 端口
+curl http://127.0.0.1:8080/readyz
+```
+
 ## 怎么验证
 
 离线回归：
@@ -125,10 +143,16 @@ python -m pytest -m network
 python -m scripts.eval_alert_quality   # 告警质量基准（离线、可复跑）
 ```
 
-当前验证基线（2026-11-09，`pytest --collect-only` 实跑为准）：
+改了 `/v1` 契约之后（快照测试会拦住静默漂移）：
+
+```bash
+python -m scripts.dump_openapi         # 重生成 tests/fixtures/openapi.json 并提交 diff
+```
+
+当前验证基线（2026-11-28，`pytest --collect-only` 实跑为准）：
 
 ```text
-346 passed, 8 deselected, 1 warning
+484 passed, 8 deselected, 1 warning
 ```
 
 8 项网络测试被 `pytest.ini` 的默认 `-m "not network"` 排除。CI 也只运行非网络测试，
@@ -159,7 +183,7 @@ python main.py --repo "facebook/react" --check
 - CLI 手动任务、产品注册表、每日/分钟间隔调度和 Web 调度设置。
 - FastAPI Web 管理台、线程池巡检、Web HITL 队列和超时自动拒绝。
 - App Store 实时评分采集、聚合、查询、降采样和独立页面。
-- 346 项默认本地测试和 8 项网络测试；GitHub Actions CI（Python 3.11 / 3.12，含 coverage 门禁 / ruff / mypy advisory / 超时）。
+- 484 项默认本地测试和 8 项网络测试；GitHub Actions CI（Python 3.11 / 3.12，含 coverage 门禁 / ruff / mypy advisory / 超时）。
 - 阶段 0：面试叙事改写为「缺陷 → 修复 → 回归测试 → 今天可验证」，并沉淀 [ADR 0001](adr/0001-notification-tools-invisible-to-llm.md)；测试会校验叙事引用的代码符号与测试名真实存在。
 - 阶段 0：仓库可展示 —— CI badge、矢量架构图、MIT LICENSE、依赖精确锁版本（含 pytest）、Python 3.11+ 要求。
 - 阶段 0：演示路径断点清零 —— `--task` 单用、`--register` 报错示例可照抄、`.env.example` 默认值与 `config.py` 对齐、viewport 生效、报告模板无 `None` 且状态三态配色、产品详情图表作用域与 resize 监听修复；每项均有回归测试（`tests/test_stage0_consistency.py`）。
@@ -175,12 +199,17 @@ python main.py --repo "facebook/react" --check
 - 阶段 3 · P2-4：出站 URL 拒绝私网/回环/元数据 IP 与内嵌凭据、禁重定向、2 MiB 响应上限、可选主机 allowlist；`scripts/price_server.py` 默认只绑 127.0.0.1；`webapp/security.py` 提供可选 token 鉴权 + CSRF 双提交 + 限流（默认关闭）；`/api/products` 的 `args` 校验拒绝私网 URL。
 - 阶段 3 · P2-5：`tests/test_notifier.py` 去掉自证式签名断言（改走真实 `_signed_post_feishu` + 可复用 `assert_sign_is_url_encoded`），新增变异测试与「每次重试刷新签名」回归；新增 `tests/test_github_collector_offline.py`（7 项，零网络）；`pytest.ini` 加 `--strict-markers`；CI 加 `--cov-fail-under=40` / ruff 阻断 / mypy advisory / `--timeout=60`。
 - 阶段 3 · P2-6：`config.py` 校验层（`ConfigError` 带字段名）、删除死配置、补齐 [ADR 0002](adr/0002-llm-never-does-math.md) 与 [ADR 0003](adr/0003-single-writer-sqlite.md)（连 ADR 0001 共 3 篇）、README Mermaid 架构图、清理文档中的个人绝对路径；README 相对链接全部可解析。
+- 阶段 4 · API 服务化：新增 `api/`（传输层，只 import `service/`，由 `test_api_layer_boundary.py` 扫描守住）与 `service/`（run / 审批 / 产品 / 告警用例）；`/v1/runs` 异步提交（202 + `Location`）、查询/列表/取消、降级 SSE；`/v1/approvals` 用 HTTP 决策（`decided_by='api'`）；`/v1/products`、`/v1/alerts`；`Idempotency-Key` 幂等（同 key 并发只产生 1 个 run）；`agent_runs` 加 `source` / `cancel_requested_at` / `idempotency_key` 与 `api_idempotency` 表（迁移 v3，只加列）；API Key 鉴权默认开启 + 限流；`Dockerfile` + `docker-compose.yml`；OpenAPI 快照测试；`webapp/api.py` 改调 `service/`，`webapp/hitl.py` 降为兼容壳。
 
 当前限制：
 
 - Web 鉴权 / CSRF / 限流已实现但**默认关闭**（单机演示零配置可跑）；只应绑定 `127.0.0.1`，需要暴露到受信任网络时必须设 `WEB_AUTH_ENABLED=1` + `WEB_AUTH_TOKEN`。出站 DNS 解析校验默认关闭（离线可跑），极端 DNS rebinding 场景需显式开启 `OUTBOUND_RESOLVE_DNS=1`。
 - 外部搜索 provider 默认关闭；告警解释主要依赖本地证据。
-- 没有容器化、生产部署编排、集中式日志或分布式任务队列。
+- 有 `Dockerfile` + `docker-compose.yml`（单机单实例，数据挂载 `./data`），但没有生产编排（K8s）、集中式日志或分布式任务队列。
+- `/v1` 的 SSE 是**降级实现**：只推 `status` / `hitl` / `done` / `error`，没有 `tool_call` 级事件（现有图用 `graph.invoke` 跑完整图，拿不到 LangGraph 的 custom stream）；需要工具调用细节的客户端轮询 `GET /v1/runs/{id}`。
+- `/v1/runs/{id}/report` 与 `/alerts` 未实现：`reports` / `alerts` 表都没有 `run_id` 列，按 run 精确取数要迁移 v4；`RunOut._links` 的这两个字段返回 `null`，不给必然 404 的假链接。
+- run 没有租约/心跳：进程被 kill 时正在执行的 run 会停在 `running`，不会自动收敛；重启只重排 `created`（排队）状态且从未启动过的作业。
+- Web 管理台与 `/v1` 是两个进程、各自持有 `PendingRegistry`：审批 token 只能由持有它的进程决策（异地决策返回 404 并说明原因），这是刻意的防重复 resume 设计。
 - pending HITL 已可跨重启恢复（按 `hitl_pending.thread_id` 找回 run_id 派生的 checkpoint）；若 checkpoint 已被清理，恢复项会在超时后自动拒绝并留痕。
 - 能力边界注册表仍是「注册表 + 兼容层」渐进迁移：`_TOOL_FUNCTIONS` 由注册表派生，Collector 子类本身仍需在 `collectors/base.py` 注册；新增数据源的收敛点是 `tools/tool_registry.py::_handler_map()` + 所属模块的 `TOOL_SPECS`，尚未做到严格「只改一处」。
 - EWMA 基线是可选 `mode`，默认仍是包含本次观测的均值；评测集只有 8 个手工标注样本，不能当作生产级精度结论。
@@ -189,7 +218,7 @@ python main.py --repo "facebook/react" --check
 - 真实 UI 截图 / 90 秒演示 GIF 仍未产出（方案阶段 1 的演示产出，不属于「四、优化项」的逐项可验证效果）；README 首屏改用可版本控制的 SVG 架构图 + Mermaid 图。`data/reports/` 中 65 份历史报告仍含 `- 巡检范围: None`，模板已修复但历史产物未改写。
 - 前端脚本仍是原生全局脚本 + 事件委托，**未做 ES module 化**（`appstore.js` 依赖全局 UMD echarts，大爆炸改写风险高于收益；内联 onclick 已清零）。
 - 覆盖率与 mypy：pytest-cov / pytest-timeout / ruff / mypy 只在 CI 安装，本地 `.venv` 未装，故本地无覆盖率数据；mypy 步骤为 advisory（项目无全量类型标注基线），ruff 与 coverage 门禁为阻断。
-- 仓库卫生：`AGENTS.md`、`docs/project-overview.md`、`docs/optimization-plan.md` 及四个阶段新增的全部文件仍未入库；41 个 `.claude` 缓存文件仍被跟踪；两条历史 commit message 是 `git status` 输出。所有 git commit / push / 历史改写（含 `git rm --cached`）须先取得用户确认，故全程只出清单、不执行。
+- 仓库卫生：`AGENTS.md`、`docs/project-overview.md` 与分阶段改造的新文件已入库；41 个 `.claude` 缓存文件仍被跟踪（`.gitignore` 已忽略该目录，但已跟踪的记录要 `git rm --cached` 才会脱离，属独立操作）。两条历史 commit message 是 `git status` 输出。历史改写（含 `git rm --cached`）须先取得用户确认。
 
 ## 文档维护规则
 

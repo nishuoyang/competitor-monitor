@@ -19,7 +19,7 @@ python main.py --repo "facebook/react" --check   # 手动巡检一个仓库（�
 python main.py --task "..."          # 自由任务
 python main.py --schedule            # 定时巡检（默认每日，可 --interval-minutes N）
 python main.py --serve               # Web 管理台（本地 HITL + 调度）
-python -m pytest                     # 默认 346 项本地测试，8 项网络测试跳过
+python -m pytest                     # 默认 484 项本地测试，8 项网络测试跳过
 python -m pytest -m network          # 真实 API / Feed / Sitemap / JSON-LD
 ```
 

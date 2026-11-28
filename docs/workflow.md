@@ -499,7 +499,7 @@ Database 单例（tools/helpers.get_db()，线程锁保护）
 ### 10.1 本地测试
 
 ```
-python -m pytest              # 346 项本地测试通过，另 8 项网络测试默认跳过
+python -m pytest              # 484 项本地测试通过，另 8 项网络测试默认跳过
 python -m pytest -m network   # 真实 API / Feed / Sitemap / JSON-LD
 ```
 
