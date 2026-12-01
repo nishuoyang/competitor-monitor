@@ -95,19 +95,30 @@ class TaskRunner:
         self,
         registry: PendingRegistry,
         agent_factory: Callable[[], Any] | None = None,
-        max_workers: int = 4,
+        max_workers: int | None = None,
         source: str = "web",
         queue_capacity: int | None = None,
     ) -> None:
         from agent.core import Agent
 
+        import config
+
         self.registry = registry
         self._agent_factory = agent_factory or Agent
+        # 并发上限来自 config：本地单卡模型默认 1（并发只会排队并撞超时），
+        # 云端 API 默认 4。显式传参仍然优先，测试可注入。
+        if max_workers is None:
+            max_workers = config.CHECK_MAX_WORKERS
         self._executor = ThreadPoolExecutor(max_workers=max_workers)
         self._running = 0
         self._lock = threading.Lock()
         # 有界队列：满了就 429 QUEUE_FULL，而不是无限堆任务把内存吃光。
-        self._capacity = queue_capacity if queue_capacity is not None else max_workers * 2
+        # 下限 8 是为了串行模式（max_workers=1）：否则一次「立即巡检全部」
+        # 提交超过 2 个产品就会被容量挡住。
+        self._capacity = (
+            queue_capacity if queue_capacity is not None
+            else max(8, max_workers * 2)
+        )
         # 旧 submit_check 路径的入口来源（CLI / Web 兼容路径）。
         self.source = source
 

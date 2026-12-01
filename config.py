@@ -74,6 +74,38 @@ OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 OPENAI_BASE_URL: str = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
 OPENAI_MAX_TOKENS: int = _int_env("OPENAI_MAX_TOKENS", 1024, lo=1)
 
+
+def _is_local_llm_endpoint(base_url: str) -> bool:
+    """Whether the LLM endpoint runs on this machine (Ollama / vLLM / LM Studio).
+
+    Local inference is slower per call and serializes concurrent requests on
+    one GPU, so it needs a longer timeout and a smaller worker pool than a
+    hosted API. Detecting it here keeps a clean clone working without config.
+    """
+    lowered = (base_url or "").lower()
+    return any(
+        host in lowered
+        for host in ("127.0.0.1", "localhost", "0.0.0.0", "[::1]")
+    )
+
+
+_LLM_IS_LOCAL = _is_local_llm_endpoint(OPENAI_BASE_URL)
+
+# LLM 网络调用超时（秒）。默认按端点自适应：云端 API 60s（快速失败，别占满
+# 线程池）；本地推理（Ollama 等）单次生成常超过 60s，并发时还会在 GPU 上排队，
+# 300s 才是安全值。可用 LLM_TIMEOUT_SECONDS 显式覆盖。
+LLM_TIMEOUT_SECONDS: float = _float_env(
+    "LLM_TIMEOUT_SECONDS", 300.0 if _LLM_IS_LOCAL else 60.0, lo=1.0
+)
+# SDK 重试次数。云端 provider 偶发抖动可加大；本地超时重试代价高（要再排一次
+# 队），默认 2 次让「偶发一次超时」能自愈，又不至于卡太久。
+LLM_MAX_RETRIES: int = _int_env("LLM_MAX_RETRIES", 2, lo=0, hi=10)
+# 同时执行的巡检数。本地单卡模型并发只会互相排队、把每次调用拖过超时线，
+# 因此默认串行；云端 API 可放宽到 4。
+CHECK_MAX_WORKERS: int = _int_env(
+    "CHECK_MAX_WORKERS", 1 if _LLM_IS_LOCAL else 4, lo=1, hi=16
+)
+
 # --- SQLite ---
 DB_PATH: str = os.getenv(
     "DB_PATH", os.path.join(os.path.dirname(__file__), "data", "monitor.db")
@@ -109,6 +141,11 @@ HITL_TIMEOUT_MINUTES: int = _int_env("HITL_TIMEOUT_MINUTES", 30, lo=1)
 EXPLAIN_ENABLED: bool = _bool_env("EXPLAIN_ENABLED", True)
 EXPLAIN_SEARCH_PROVIDER: str = os.getenv("EXPLAIN_SEARCH_PROVIDER", "")
 EXPLAIN_SEARCH_API_KEY: str = os.getenv("EXPLAIN_SEARCH_API_KEY", "")
+# 解释节点专用的 reasoning_effort。留空 = 不传该参数（云端默认行为不变）。
+# 本地 Ollama 的 thinking 模型（如 qwen3.5:4b-32k）会把 max_tokens 全耗在
+# reasoning 上导致 content 为空，设成 "none" 可关闭思考、正常输出 JSON。
+# 仅作用于 explain/generator.py 的裸补全调用，不影响 Agent 的 ReAct 工具调用。
+EXPLAIN_REASONING_EFFORT: str = os.getenv("EXPLAIN_REASONING_EFFORT", "")
 
 # --- Notification audit ---
 NOTIFICATION_MESSAGE_MAX: int = 2000

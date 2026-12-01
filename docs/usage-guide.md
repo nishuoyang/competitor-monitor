@@ -59,7 +59,7 @@ DINGTALK_WEBHOOK_SECRET=SECxxxxxx
 ### 1.3 验证环境（30 秒）
 
 ```bash
-# 默认 484 项本地测试通过（另 8 项网络测试默认跳过）
+# 默认 497 项本地测试通过（另 8 项网络测试默认跳过）
 python -m pytest
 ```
 

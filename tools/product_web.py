@@ -21,7 +21,8 @@ def collect_feed_price(
         sku: Product SKU/id present in the feed.
         feed_url: HTTP(S) URL of a CSV, JSON, JSON Lines or XML feed.
         format: "auto", "csv", "json" or "xml".
-        store: Persist the observation into raw_data.
+        store: internal/test-only switch. The tool registry locks it to True
+            for LLM calls, so a model cannot skip persisting the observation.
 
     Returns:
         Canonical observation with metric "price".
@@ -44,7 +45,8 @@ def collect_jsonld_price(
     Args:
         url: HTTP(S) URL of the product detail page.
         sku: Optional stable SKU. When omitted, use JSON-LD sku/gtin/MPN.
-        store: Persist the observation into raw_data.
+        store: internal/test-only switch. The tool registry locks it to True
+            for LLM calls, so a model cannot skip persisting the observation.
 
     Returns:
         Canonical observation with metric "price".
@@ -108,10 +110,6 @@ TOOL_SPECS: list[dict[str, Any]] = [
                         "enum": ["auto", "csv", "json", "xml"],
                         "description": "Feed format; default auto-detects",
                     },
-                    "store": {
-                        "type": "boolean",
-                        "description": "Persist observation into raw_data (default true)",
-                    },
                 },
                 "required": ["sku", "feed_url"],
             },
@@ -136,10 +134,6 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     "sku": {
                         "type": "string",
                         "description": "Optional stable SKU if the page omits it",
-                    },
-                    "store": {
-                        "type": "boolean",
-                        "description": "Persist observation into raw_data (default true)",
                     },
                 },
                 "required": ["url"],

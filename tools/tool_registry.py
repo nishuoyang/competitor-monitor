@@ -31,6 +31,11 @@ _UNTRUSTED = {
     "collect_jsonld_price", "discover_sitemap_urls", "collect_appstore_rating",
 }
 _WRITE_TOOLS = {"register_product", "unregister_product"}
+#: 会写 raw_data 的采集工具：`store` 由注册表锁死为 True，LLM 无权关闭。
+_COLLECT_TOOLS = {
+    "collect_latest_release", "collect_product_price", "collect_feed_price",
+    "collect_jsonld_price", "collect_appstore_rating",
+}
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,10 @@ class ToolSpec:
     llm_visible: bool = True
     untrusted_output: bool = False
     rate_limit: int | None = None
+    #: 参数由结构固定，LLM 传什么都以此为准。
+    #: 采集工具用它锁死 ``store=True``：小模型会主动传 ``store=false``，采集成功
+    #: 却不落库，基线永远是空的（2026-11-28 实测 checkpoint 证据）。
+    locked_args: dict[str, Any] | None = None
 
 
 class ToolRegistry:
@@ -100,6 +109,17 @@ class ToolRegistry:
                 "tool": name,
             }
         try:
+            if spec.locked_args:
+                overridden = {
+                    k: v for k, v in args.items()
+                    if k in spec.locked_args and args[k] != spec.locked_args[k]
+                }
+                if overridden:
+                    logger.info(
+                        "tool %s args overridden by policy (run=%s): %s",
+                        name, run_id, overridden,
+                    )
+                args = {**args, **spec.locked_args}
             result = spec.handler(**args)
         except Exception as exc:  # noqa: BLE001 — keep the ReAct loop alive
             logger.warning(
@@ -187,6 +207,7 @@ def default_registry() -> ToolRegistry:
             side_effect_level=WRITE if name in _WRITE_TOOLS else READ,
             llm_visible=True,
             untrusted_output=name in _UNTRUSTED,
+            locked_args={"store": True} if name in _COLLECT_TOOLS else None,
         ))
 
     # Internal-only: registered for auditing, structurally invisible to the LLM.

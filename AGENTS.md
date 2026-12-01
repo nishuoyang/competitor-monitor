@@ -21,12 +21,14 @@ python main.py --schedule            # 定时巡检（默认每日，可 --inter
 python main.py --serve               # Web 管理台（本地 HITL + 调度）
 uvicorn api.app:create_app --factory --port 8080 # 对外 REST API（/v1，默认要 API Key）
 docker compose up -d                 # 容器化起 API（数据挂载 ./data）
-python -m pytest                     # 默认 484 项本地测试，8 项网络测试跳过
+python -m pytest                     # 默认 497 项本地测试，8 项网络测试跳过
 python -m pytest -m network          # 真实 API / Feed / Sitemap / JSON-LD
 python -m scripts.dump_openapi       # 契约变更后重生成 OpenAPI 快照
 ```
 
 测试使用 pytest。默认测试不访问真实外部服务；端到端验证仍需运行 `python main.py --repo ... --check`。完整状态见 `docs/project-overview.md`。
+
+**测试必须隔离数据库**：任何会落库的测试（`PendingRegistry` / `TaskRunner` / `agent.run` / `runner.submit_check` / `run_daily_check` / `dispatch("register_product"...)`）都要带 `tmp_db` fixture（或依赖它的 `client`）。2026-11-28 清理过一次：`test_hitl.py` 五个测试和两个写注册表/调度记录的测试漏了隔离，一个多月往真实 `data/monitor.db` 写了 228 条孤儿 `hitl_pending` 和若干垃圾产品。`test_db_touching_tests_use_tmp_db_fixture` 现在用 AST 守住这条纪律。
 
 ## 架构（多文件才能看清的部分）
 
@@ -85,6 +87,7 @@ HTTP → api/      只做协议转换：API Key 鉴权、限流、request_id、�
 - 工具函数的 docstring 应写清用途，作为 Function Calling 的 description
 - **⚠️ 通知工具结构性不可见**：两个通知工具注册为 `side_effect_level=notify`，`register()` 强制 `llm_visible=False`；`llm_visible_names()` 永不含它们，回归测试锁定 19 个可见工具。通知仍由 `_notify()` 节点直接调用 Python 函数完成
 - **write 类工具默认走 HITL 门控**：`register_product` / `unregister_product` 在无 `allow_write=True` 时返回 `requires_hitl`，防止不可信采集内容诱导 LLM 写注册表
+- **采集工具的参数锁死**：`ToolSpec.locked_args` 在 dispatch 时覆盖模型传参；5 个写 raw_data 的采集工具锁 `store=True`，schema 也不再暴露该参数。起因是 2026-11-28 实测本地小模型主动传 `store:false`，采集成功但一行没落库，30 天基线永远为空
 - 外部采集工具的返回值打 `_untrusted` / `_data_boundary` 数据隔离标记；dispatch 异常统一记 logging warning
 - 已注册 LLM 可见工具（19 个）：collect_*(6)、get_baseline/compare_metrics/compare_version_change/get_statistics/detect_outliers/predict_trend、create_alert/check_duplicate_alert、generate_report、eval_summary、register_product/list_products/unregister_product
 - 仅内部工具（2 个）：send_console_alert、send_webhook_alert（由 `_notify()` 直接调用，不走 Function Calling）
@@ -102,6 +105,7 @@ HTTP → api/      只做协议转换：API Key 鉴权、限流、request_id、�
 
 - SQLite 单连接 + `threading.Lock`（`storage/database.py`），进程内通过 `tools/helpers.get_db()` 共享单例
 - 网络请求统一 tenacity 指数退避（3 次上限）
+- **LLM 超时与巡检并发按端点自适应**：`config.py::_is_local_llm_endpoint()` 判断 `OPENAI_BASE_URL` 是否本机，本地端点默认 `LLM_TIMEOUT_SECONDS=300` + `CHECK_MAX_WORKERS=1`（单卡并发只会在 GPU 上排队，把每次调用拖过超时线，4 路并发实测全部 60s 超时），云端默认 60s / 4。`.env` 可显式覆盖；`TaskRunner(max_workers=None)` 取 `config.CHECK_MAX_WORKERS`
 - Agent 是 **langgraph 图**（`agent/core.py`）：`fetch_analyze → explain → (route) → confirm/notify → report`。`explain` 是尽力而为节点：搜索 provider 默认关闭，生成失败不影响告警送达，解释不进入任何判定分支。LLM 在 `_node_fetch_analyze` 的 ReAct 循环里只采集+创建告警，**不发送通知**（通知工具不在 tools 列表里，LLM 看不到）；`notify` 节点按 `interrupt()` 的 resume 值决定发不发
 - **SQLite 并发坑**：langgraph 节点在 worker 线程运行，SqliteSaver 必须用**独立连接**（`check_same_thread=False` + `PRAGMA journal_mode=WAL`，见 `_checkpointer`）。共享 Database 连接会触发 `sqlite3.OperationalError: not an error`（flaky），普通连接会触发跨线程错误
 - **HITL 门控**：路由节点检查 `pending_alerts` 列表，只要**任何一条** `severity==critical` 就走 `confirm` 节点暂停（`interrupt()`），warning/info 自动通知。LLM 在 `create_alert` 参数里自报 severity，但如果 DB 层升级为 critical，`_all_created_alerts` 会用 `current_severity` 覆盖 LLM 传入的值，确保升级后的告警也走 HITL。CLI 确认在 `main.py` 的 `CliApproval`（展示所有 critical 告警列表）；调度器用默认 auto-approve

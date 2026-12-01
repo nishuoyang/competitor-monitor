@@ -1,6 +1,7 @@
 # --- Environment & secrets ---
 .env
 .env.local
+.env.backup-*
 
 # --- Runtime data (SQLite, logs) ---
 data/

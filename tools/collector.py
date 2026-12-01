@@ -48,7 +48,8 @@ def collect_latest_release(
     Args:
         owner: GitHub user or organization name (e.g. "facebook").
         repo: repository name (e.g. "react").
-        store: whether to persist the observation into raw_data.
+        store: internal/test-only switch. The tool registry locks it to True
+            for LLM calls, so a model cannot skip persisting the observation.
 
     Returns:
         Observation dict:
@@ -75,7 +76,8 @@ def collect_product_price(
         sku: product stock-keeping unit (e.g. "P1001").
         source: "demo" or "http".
         base_url: base URL of the price endpoint (required for "http").
-        store: whether to persist the observation into raw_data.
+        store: internal/test-only switch. The tool registry locks it to True
+            for LLM calls, so a model cannot skip persisting the observation.
 
     Returns:
         Observation dict with metric "price" (float).
@@ -101,7 +103,8 @@ def collect_appstore_rating(app_id: str, country: str = "cn", store: bool = True
         app_id: numeric Apple App Store app ID (e.g. "284882215" for Facebook).
         country: two-letter country code for the iTunes storefront,
             default "cn" (China). Change to "us" for US-only apps.
-        store: whether to persist the observation into raw_data.
+        store: internal/test-only switch. The tool registry locks it to True
+            for LLM calls, so a model cannot skip persisting the observation.
 
     Returns:
         Observation dict with metric "rating" (float); extras contain
@@ -134,10 +137,6 @@ TOOL_SPECS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "Repository name, e.g. react",
                     },
-                    "store": {
-                        "type": "boolean",
-                        "description": "Persist observation into raw_data (default true)",
-                    },
                 },
                 "required": ["owner", "repo"],
             },
@@ -169,10 +168,6 @@ TOOL_SPECS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "Base URL of the price endpoint (required when source=http)",
                     },
-                    "store": {
-                        "type": "boolean",
-                        "description": "Persist observation into raw_data (default true)",
-                    },
                 },
                 "required": ["sku"],
             },
@@ -197,10 +192,6 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     "country": {
                         "type": "string",
                         "description": "Two-letter country code for the iTunes storefront (default cn)",
-                    },
-                    "store": {
-                        "type": "boolean",
-                        "description": "Persist observation into raw_data (default true)",
                     },
                 },
                 "required": ["app_id"],

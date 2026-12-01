@@ -152,7 +152,7 @@ python -m scripts.dump_openapi         # 重生成 tests/fixtures/openapi.json �
 当前验证基线（2026-11-28，`pytest --collect-only` 实跑为准）：
 
 ```text
-484 passed, 8 deselected, 1 warning
+497 passed, 8 deselected, 1 warning
 ```
 
 8 项网络测试被 `pytest.ini` 的默认 `-m "not network"` 排除。CI 也只运行非网络测试，
@@ -183,7 +183,8 @@ python main.py --repo "facebook/react" --check
 - CLI 手动任务、产品注册表、每日/分钟间隔调度和 Web 调度设置。
 - FastAPI Web 管理台、线程池巡检、Web HITL 队列和超时自动拒绝。
 - App Store 实时评分采集、聚合、查询、降采样和独立页面。
-- 484 项默认本地测试和 8 项网络测试；GitHub Actions CI（Python 3.11 / 3.12，含 coverage 门禁 / ruff / mypy advisory / 超时）。
+- 497 项默认本地测试和 8 项网络测试；GitHub Actions CI（Python 3.11 / 3.12，含 coverage 门禁 / ruff / mypy advisory / 超时）。
+- 采集落库不可被模型绕过：5 个写 raw_data 的采集工具不再在 schema 暴露 `store`，`ToolSpec.locked_args` 在 dispatch 时强制 `store=True`（本地小模型曾主动传 `store:false`，采集成功却不落库，基线永远为空）。LLM 超时与巡检并发按端点自适应：本地 300s / 串行，云端 60s / 4。
 - 阶段 0：面试叙事改写为「缺陷 → 修复 → 回归测试 → 今天可验证」，并沉淀 [ADR 0001](adr/0001-notification-tools-invisible-to-llm.md)；测试会校验叙事引用的代码符号与测试名真实存在。
 - 阶段 0：仓库可展示 —— CI badge、矢量架构图、MIT LICENSE、依赖精确锁版本（含 pytest）、Python 3.11+ 要求。
 - 阶段 0：演示路径断点清零 —— `--task` 单用、`--register` 报错示例可照抄、`.env.example` 默认值与 `config.py` 对齐、viewport 生效、报告模板无 `None` 且状态三态配色、产品详情图表作用域与 resize 监听修复；每项均有回归测试（`tests/test_stage0_consistency.py`）。
@@ -214,6 +215,8 @@ python main.py --repo "facebook/react" --check
 - 能力边界注册表仍是「注册表 + 兼容层」渐进迁移：`_TOOL_FUNCTIONS` 由注册表派生，Collector 子类本身仍需在 `collectors/base.py` 注册；新增数据源的收敛点是 `tools/tool_registry.py::_handler_map()` + 所属模块的 `TOOL_SPECS`，尚未做到严格「只改一处」。
 - EWMA 基线是可选 `mode`，默认仍是包含本次观测的均值；评测集只有 8 个手工标注样本，不能当作生产级精度结论。
 - 调度 HITL 策略已统一到 `SCHEDULE_HITL_POLICY`，但 Web 手动触发的巡检仍固定走人工队列（符合交互预期）；MemoryJobStore 的 job 定义本身仍不跨重启持久化（执行记录已落库）。
+- 本地单卡模型必须串行巡检（`CHECK_MAX_WORKERS=1`，已是本地端点默认值）：4 路并发会在 GPU 上排队，把单次调用拖过超时线（2026-11-28 实测 3 条 run 全部 `Request timed out.`）。云端 API 可放宽到 4。
+- GitHub 采集依赖有效 token：`.env` 的 `GITHUB_TOKEN` 失效时接口返回 401，匿名可用但只有 60 次/小时。
 - 默认测试不会访问真实 LLM、GitHub、Feed、Sitemap、JSON-LD 或 webhook。
 - 真实 UI 截图 / 90 秒演示 GIF 仍未产出（方案阶段 1 的演示产出，不属于「四、优化项」的逐项可验证效果）；README 首屏改用可版本控制的 SVG 架构图 + Mermaid 图。`data/reports/` 中 65 份历史报告仍含 `- 巡检范围: None`，模板已修复但历史产物未改写。
 - 前端脚本仍是原生全局脚本 + 事件委托，**未做 ES module 化**（`appstore.js` 依赖全局 UMD echarts，大爆炸改写风险高于收益；内联 onclick 已清零）。

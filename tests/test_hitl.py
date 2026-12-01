@@ -24,7 +24,7 @@ class FakeAgent:
         return "完成"
 
 
-def test_registry_add_list_pop():
+def test_registry_add_list_pop(tmp_db):
     reg = PendingRegistry(timeout_minutes=5)
     run = reg.add(FakeAgent(), "task", [{"severity": "critical"}])
     assert len(reg.list_pending()) == 1
@@ -33,7 +33,7 @@ def test_registry_add_list_pop():
     assert reg.pop(run.token) is None  # 第二次 pop 幂等
 
 
-def test_registry_expire_overdue_rejects():
+def test_registry_expire_overdue_rejects(tmp_db):
     reg = PendingRegistry(timeout_minutes=5)
     agent = FakeAgent()
     reg.add(agent, "task", [])
@@ -44,14 +44,14 @@ def test_registry_expire_overdue_rejects():
     assert reg.list_pending() == []
 
 
-def test_registry_not_expired_kept():
+def test_registry_not_expired_kept(tmp_db):
     reg = PendingRegistry(timeout_minutes=30)
     reg.add(FakeAgent(), "task", [])
     reg.expire_overdue()  # now < deadline
     assert len(reg.list_pending()) == 1
 
 
-def test_task_runner_registers_pending():
+def test_task_runner_registers_pending(tmp_db):
     def factory():
         return FakeAgent(pending=[{"severity": "critical", "detail": "d"}])
 
@@ -64,7 +64,7 @@ def test_task_runner_registers_pending():
     assert runner.running == 0
 
 
-def test_task_runner_error_keeps_count_sane():
+def test_task_runner_error_keeps_count_sane(tmp_db):
     from agent.core import AgentError
 
     def factory():

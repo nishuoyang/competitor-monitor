@@ -253,3 +253,27 @@ def test_empty_search_query_does_not_search():
     assert provider.queries == []
     assert len(client.calls) == 1
     assert result["search_used"] is False
+
+
+def test_reasoning_effort_forwarded_when_configured(monkeypatch):
+    """P1 回归：本地 thinking 模型必须能关闭思考，否则 content 为空。
+
+    qwen3.5:4b-32k 的 1024 token 全耗在 reasoning 上，解释静默丢失。
+    配置 EXPLAIN_REASONING_EFFORT=none 后经 extra_body 传给 provider。
+    """
+    from explain import generator as g
+
+    monkeypatch.setattr(g.config, "EXPLAIN_REASONING_EFFORT", "none")
+    client = _FakeClient([
+        json.dumps({"facts": [], "inference": "ok", "search_query": ""})
+    ])
+    g._call(client, "qwen3.5:4b-32k", [{"role": "user", "content": "hi"}])
+    assert client.calls[0]["extra_body"] == {"reasoning_effort": "none"}
+
+
+def test_empty_content_degrades_to_inference_not_crash():
+    """thinking 模型 content 为空时不得抛异常，降级为可展示文本。"""
+    result = generator._parse("", _evidence())
+    assert result["facts"] == []
+    assert result["inference"] == ""
+    assert result["search_query"] == ""

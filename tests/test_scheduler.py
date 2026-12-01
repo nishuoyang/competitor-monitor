@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import pytest
 
 
-def test_run_daily_check_auto_approves_critical(monkeypatch):
+def test_run_daily_check_auto_approves_critical(tmp_db, monkeypatch):
     from scheduler import job
 
     calls = {}

@@ -19,6 +19,7 @@ import json
 import logging
 import sys
 import time
+import types
 from typing import Any, Callable, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -44,6 +45,9 @@ from tools.helpers import get_db
 logger = logging.getLogger(__name__)
 
 MAX_STEPS = 15  # ReAct iterations per run, hard cap to bound cost
+# 本地小模型偶尔把 function_call 渲染成纯文本 JSON（而非真正的 tool_calls
+# 字段）。连续恢复上限，避免模型反复输出文本化调用耗尽步数。
+MAX_TEXT_CALL_RECOVERIES = 3
 
 THREAD_ID = "monitor-run"  # legacy constant, kept for external references
 THREAD_PREFIX = "monitor-run-"  # per-task thread ids
@@ -216,7 +220,10 @@ class Agent:
         # 协作式取消回调，由 TaskRunner 注入；None 表示不可取消（CLI / Web）。
         self._cancel_check: Callable[[], bool] | None = None
         self.client = OpenAI(
-            api_key=config.OPENAI_API_KEY, base_url=config.OPENAI_BASE_URL
+            api_key=config.OPENAI_API_KEY,
+            base_url=config.OPENAI_BASE_URL,
+            timeout=config.LLM_TIMEOUT_SECONDS,
+            max_retries=config.LLM_MAX_RETRIES,
         )
         self.tools = _build_tools()
         self.approval_provider = approval_provider or _AutoApprove()
@@ -333,6 +340,39 @@ class Agent:
                     alerts.append(alert)
         return alerts
 
+    @staticmethod
+    def _parse_text_function_call(content: str | None) -> dict[str, Any] | None:
+        """识别模型把 function_call 当纯文本返回的情况。
+
+        有些本地小模型（如 qwen3.5:4b）偶发把工具调用渲染成 JSON 文本放进
+        ``message.content``，而不是填 ``message.tool_calls``。若直接当最终答案，
+        巡检就空跑了。这里做严格解析：只接受带 ``type=function_call`` 且 name
+        是已注册工具名、arguments 是 dict 的对象，避免把普通报告文本误判成调用。
+
+        Returns:
+            {"name": str, "arguments": dict} 或 None（不是文本化调用时）。
+        """
+        if not content:
+            return None
+        text = content.strip()
+        if not (text.startswith("{") and text.endswith("}")):
+            return None
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        if data.get("type") != "function_call":
+            return None
+        name = data.get("name")
+        if name not in _registry().llm_visible_names():
+            return None
+        arguments = data.get("arguments", data.get("parameters", {}))
+        if not isinstance(arguments, dict):
+            return None
+        return {"name": name, "arguments": arguments}
+
     # --- nodes ------------------------------------------------------------
 
     def _node_fetch_analyze(self, state: AgentState) -> AgentState:
@@ -346,6 +386,7 @@ class Agent:
 
         metrics = getattr(self, "_run_metrics", None)
         cancel_check = getattr(self, "_cancel_check", None)
+        text_call_recoveries = 0
         for _ in range(MAX_STEPS):
             # 协作式取消：只在工具调用边界检查，不打断正在进行的调用。
             if cancel_check is not None and cancel_check():
@@ -373,18 +414,57 @@ class Agent:
                 _accumulate_usage(response, metrics)
             message = response.choices[0].message
             tool_calls = message.tool_calls
+            recovered = None
 
             if not tool_calls:
-                # LLM finished; its final content is the report. Collect ALL
-                # created alerts so the routing gate can check every one.
-                return {
-                    "messages": messages,
-                    "final_answer": message.content or "(agent returned empty answer)",
-                    "pending_alerts": self._all_created_alerts(messages),
-                    "max_steps_exhausted": 0,
-                }
+                # 本地小模型偶发把 function_call 渲染成 JSON 文本（见
+                # _parse_text_function_call）。严格识别后转成真正的工具调用，
+                # 避免一次巡检空跑。超过上限仍按最终答案收尾，防止死循环。
+                recovered = self._parse_text_function_call(message.content)
+                if recovered and text_call_recoveries < MAX_TEXT_CALL_RECOVERIES:
+                    text_call_recoveries += 1
+                    logger.warning(
+                        "recovered text function_call as tool call run_id=%s tool=%s "
+                        "(recovery %d/%d)",
+                        getattr(self, "run_id", None), recovered["name"],
+                        text_call_recoveries, MAX_TEXT_CALL_RECOVERIES,
+                    )
+                    tool_calls = [
+                        types.SimpleNamespace(
+                            id=f"recovered-{text_call_recoveries}",
+                            function=types.SimpleNamespace(
+                                name=recovered["name"],
+                                arguments=json.dumps(recovered["arguments"]),
+                            ),
+                        )
+                    ]
+                    # 用一条占位 assistant 消息承载恢复出的调用，保证
+                    # _all_created_alerts / _collection_outcome 能从 transcript
+                    # 正常配对 tool_call_id。
+                    messages.append({
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": f"recovered-{text_call_recoveries}",
+                            "type": "function",
+                            "function": {
+                                "name": recovered["name"],
+                                "arguments": json.dumps(recovered["arguments"]),
+                            },
+                        }],
+                    })
+                else:
+                    # LLM finished; its final content is the report. Collect ALL
+                    # created alerts so the routing gate can check every one.
+                    return {
+                        "messages": messages,
+                        "final_answer": message.content or "(agent returned empty answer)",
+                        "pending_alerts": self._all_created_alerts(messages),
+                        "max_steps_exhausted": 0,
+                    }
 
-            messages.append(message.model_dump())
+            if not recovered:
+                messages.append(message.model_dump())
             for call in tool_calls:
                 messages.append(
                     {

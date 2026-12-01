@@ -90,12 +90,23 @@ def generate_explanation(
 
 
 def _call(client: Any, model: str, messages: list[dict[str, Any]]) -> str:
-    """One completion call. Deliberately does NOT pass ``tools``."""
-    response = client.chat.completions.create(
-        model=model,
-        messages=messages,
-        max_tokens=config.OPENAI_MAX_TOKENS,
-    )
+    """One completion call. Deliberately does NOT pass ``tools``.
+
+    ``EXPLAIN_REASONING_EFFORT`` is forwarded through ``extra_body`` when set.
+    Local Ollama reasoning models (e.g. qwen3.5:4b-32k) otherwise spend the
+    whole ``max_tokens`` budget on ``reasoning`` and leave ``content`` empty,
+    silently dropping every explanation. Cloud providers are unaffected
+    because the parameter is omitted by default.
+    """
+    kwargs: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": config.OPENAI_MAX_TOKENS,
+    }
+    effort = config.EXPLAIN_REASONING_EFFORT.strip()
+    if effort:
+        kwargs["extra_body"] = {"reasoning_effort": effort}
+    response = client.chat.completions.create(**kwargs)
     return response.choices[0].message.content or ""
 
 

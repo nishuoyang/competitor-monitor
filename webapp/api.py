@@ -321,12 +321,12 @@ def hitl_decision(token: str, body: DecisionIn, request: Request):
 
 @router.get("/runs")
 def runs_api(request: Request, limit: int = 20):
-    """Recent runs with real cost/latency/tool-call metrics."""
+    """Recent runs with real token/latency/tool-call usage metrics."""
     return {"runs": _runs(request).list_rows(limit)}
 
 
 def healthz(request: Request):
-    """Liveness + latest run cost metrics. Mounted at /healthz (no /api prefix)."""
+    """Liveness + latest run usage metrics. Mounted at /healthz (no /api prefix)."""
     db = get_db()
     try:
         db.execute("SELECT 1")

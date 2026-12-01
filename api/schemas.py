@@ -28,7 +28,11 @@ class HitlPolicy(StrEnum):
 
 
 class RunMetrics(BaseModel):
-    """一次 run 的成本指标，来自 ``agent_runs`` 的真实计数。"""
+    """一次 run 的用量指标，来自 ``agent_runs`` 的真实计数。
+
+    字段是 token / 工具调用 / 延迟的原始计数，不代表费用：本地 Ollama
+    等自托管 provider 不产生 token 费用，云端 provider 的单价也会变化。
+    """
 
     tool_calls: int = 0
     prompt_tokens: int = 0

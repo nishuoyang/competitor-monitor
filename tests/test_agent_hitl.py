@@ -371,3 +371,138 @@ def test_notifier_tools_absent_from_dispatch_table():
 
     assert "send_webhook_alert" not in _TOOL_FUNCTIONS
     assert "send_console_alert" not in _TOOL_FUNCTIONS
+
+
+def test_llm_connection_error_marks_run_failed(tmp_db):
+    """P2 回归：本地 Ollama 不可用时，run 必须落到 failed 并保留错误摘要。
+
+    原来用 SDK 默认 read=600s/retries=2，本地卡死会占线程 30 分钟；
+    现在显式 timeout/retries 快速失败，且失败路径必须可观测（不是停在 running）。
+    """
+    from tools.helpers import get_db
+
+    class BrokenClient:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**_kwargs):
+                    raise RuntimeError("Connection error: 本地模型服务不可达")
+
+    agent = Agent.__new__(Agent)
+    agent.model = "fake"
+    agent.tools = []
+    agent.client = BrokenClient()
+    agent.approval_provider = None
+    agent.graph = None
+    agent.source = "cli"
+
+    with pytest.raises(RuntimeError, match="本地模型服务不可达"):
+        agent.run("测试本地服务不可用", run_id="run-llm-down")
+
+    row = get_db().get_agent_run("run-llm-down")
+    assert row is not None
+    assert row["status"] == "failed"
+    assert "本地模型服务不可达" in (row.get("error") or "")
+
+
+class _TextCallClient:
+    """按脚本返回 content（无 tool_calls），模拟本地模型的文本化 function_call。"""
+
+    def __init__(self, contents: list[str]):
+        self.contents = list(contents)
+        self.calls = []
+
+    class _Completions:
+        def __init__(self, owner):
+            self.owner = owner
+
+        def create(self, **kwargs):
+            self.owner.calls.append(kwargs)
+            content = self.owner.contents.pop(0)
+            msg = types.SimpleNamespace(
+                tool_calls=None,
+                content=content,
+                model_dump=lambda c=content: {
+                    "role": "assistant", "content": c, "tool_calls": None,
+                },
+            )
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])
+
+    @property
+    def chat(self):
+        return types.SimpleNamespace(completions=self._Completions(self))
+
+
+def _agent_with_client(client) -> Agent:
+    agent = Agent.__new__(Agent)
+    agent.model = "fake"
+    agent.tools = []
+    agent.client = client
+    agent.approval_provider = None
+    agent.graph = None
+    agent.source = "cli"
+    return agent
+
+
+def test_text_function_call_is_recovered_and_executed(tmp_db):
+    """本地小模型把 function_call 渲染成 JSON 文本时，必须转成真实工具调用。
+
+    偶发实例：{"id": "...", "type": "function_call", "name": "list_products",
+    "parameters": {...}} 出现在 content 里、tool_calls 为空。如果不兜底，
+    ReAct 会把它当最终答案，整次巡检空跑（tool_calls=0）。
+    """
+    text_call = json.dumps({
+        "id": "fc9e8b2a",
+        "type": "function_call",
+        "name": "list_products",
+        "parameters": {"active_only": False},
+    })
+    client = _TextCallClient([text_call, "【检查报告】已完成，共 10 个产品。"])
+    agent = _agent_with_client(client)
+
+    answer, pending = agent.run("列出产品")
+
+    assert "【检查报告】" in answer, "第二轮才是最终报告，不应返回第一轮的 JSON 文本"
+    assert pending == []
+    # 转发的 messages 里必须有恢复出的 tool_call 及其 tool 结果
+    forwarded = client.calls[1]["messages"]
+    recovered_calls = [
+        c
+        for m in forwarded
+        if m.get("role") == "assistant"
+        for c in (m.get("tool_calls") or [])
+    ]
+    assert any(c["function"]["name"] == "list_products" for c in recovered_calls)
+    tool_results = [m for m in forwarded if m.get("role") == "tool"]
+    assert tool_results, "恢复出的调用必须真正执行并产生工具结果"
+
+
+def test_plain_report_text_is_not_mistaken_for_tool_call(tmp_db):
+    """普通报告文本不得被误判成 function_call（解析必须严格）。"""
+    report = "【检查报告】\n- 目标: x\n- 结论: OK"
+    client = _TextCallClient([report])
+    agent = _agent_with_client(client)
+
+    answer, _ = agent.run("巡检")
+
+    assert answer == report
+    assert len(client.calls) == 1, "不应因误判而多跑一轮"
+
+
+def test_text_call_recovery_has_hard_cap(tmp_db):
+    """连续输出文本化调用时，恢复次数必须封顶，不能耗尽步数或死循环。"""
+    text_call = json.dumps({
+        "type": "function_call",
+        "name": "list_products",
+        "arguments": {},
+    })
+    # 全部返回文本化调用，共 MAX_STEPS 轮
+    from agent.core import MAX_STEPS
+    client = _TextCallClient([text_call] * MAX_STEPS)
+    agent = _agent_with_client(client)
+
+    answer, _ = agent.run("巡检")
+
+    # 恢复上限 + MAX_STEPS 双重约束，最终以文本收尾而不是无限循环
+    assert len(client.calls) <= MAX_STEPS
+    assert answer == text_call, "超过恢复上限后应按最终答案收尾"
