@@ -19,15 +19,18 @@
     <input id="reg-args" type="text" placeholder="args JSON（可选）">
     <button class="btn primary" id="btn-save-product">保存</button>
   </div>
-  <p class="muted" id="reg-error" style="color:#dc2626"></p>
+  <p class="field-error" id="reg-error" role="alert"></p>
 </div>
 <div class="panel">
-  <table class="table">
-    <thead><tr><th>产品</th><th>源</th><th>指标</th><th>状态</th><th>操作</th></tr></thead>
-    <tbody id="products-tbody"></tbody>
-  </table>
+  <div class="table-wrap">
+    <table class="table table-actions">
+      <thead><tr><th>产品</th><th>源</th><th>指标</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody id="products-tbody"></tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}
 {% block scripts %}
+<script src="/static/vendor/echarts.min.js?v={{ asset_version }}"></script>
 <script src="/static/products.js?v={{ asset_version }}"></script>
 {% endblock %}

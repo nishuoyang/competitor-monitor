@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="page-head">
-  <div>
+  <div class="head-copy">
     <h1>App Store 实时评分</h1>
     <p class="muted" id="appstore-status" role="status">加载中…</p>
   </div>
@@ -18,7 +18,7 @@
   </div>
   <p class="appstore-form-error" id="appstore-error" role="alert"></p>
 </form>
-<div class="panel">
+<div class="panel panel-filter">
   <div class="segmented" id="appstore-window" role="group" aria-label="时间窗口">
     <button class="active" type="button" data-window="1h">1h</button>
     <button type="button" data-window="6h">6h</button>

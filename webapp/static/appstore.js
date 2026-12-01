@@ -212,31 +212,37 @@
 
   function buildAppstoreChartOption(app, points) {
     const includeDate = appstoreWindow === "24h" || appstoreWindow === "7d";
+    const theme = chartTheme();
     return {
       animationDuration: 250,
+      ...theme,
       tooltip: {
+        ...theme.tooltip,
         trigger: "axis",
         valueFormatter: value => Number(value).toFixed(2),
       },
-      grid: { left: 38, right: 18, top: 10, bottom: 42 },
-      xAxis: {
+      grid: { left: 4, right: 18, top: 14, bottom: 4, containLabel: true },
+      xAxis: chartAxis({
         type: "category",
         boundaryGap: false,
         data: points.map(point => formatTimestamp(point.t, includeDate, includeDate)),
-        axisLabel: { hideOverlap: true, lineHeight: 14, margin: 10 },
-      },
-      yAxis: {
+        axisLabel: { color: "#6b7789", fontSize: 10, hideOverlap: true, lineHeight: 13, margin: 10, fontFamily: CHART_FONT },
+      }),
+      yAxis: chartValueAxis({
         type: "value",
         min: 0,
         max: 5,
         splitNumber: 5,
-      },
+        axisLabel: { color: "#6b7789", fontSize: 10, fontFamily: CHART_FONT },
+      }),
       series: [{
         name: "评分",
         type: "line",
         showSymbol: false,
         smooth: false,
         data: points.map(point => point.rating),
+        lineStyle: { width: 2 },
+        areaStyle: chartArea("#2f5cf6", .16),
       }],
     };
   }

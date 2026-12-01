@@ -36,7 +36,7 @@ async function loadScheduleSettings() {
 function scheduleError(msg) {
   const el = document.getElementById("schedule-status");
   el.textContent = msg;
-  el.style.color = "#dc2626";
+  el.classList.add("is-error");
 }
 
 async function saveScheduleSettings() {
@@ -61,7 +61,7 @@ async function saveScheduleSettings() {
   }
 
   const statusEl = document.getElementById("schedule-status");
-  statusEl.style.color = "";
+  statusEl.classList.remove("is-error");
   statusEl.textContent = "保存中…";
   try {
     const d = await api("/api/schedule", {

@@ -52,7 +52,7 @@ function renderChecks(checks) {
 }
 
 async function loadChart() {
-  overviewChart = echarts.init(document.getElementById("chart-overview"));
+  const box = document.getElementById("chart-overview");
   const { products } = await api("/api/products?active_only=false");
   const series = [];
   for (const p of products) {
@@ -60,17 +60,61 @@ async function loadChart() {
       const s = await api("/api/products/series?product_id=" + encodeURIComponent(p.product_id) + "&days=7");
       const pts = (s.points || []).filter(pt => typeof pt.value === "number");
       if (pts.length < 2) continue;
-      series.push({ name: p.product_id, type: "line", data: pts.map(pt => [pt.collected_at.slice(0, 16), pt.value]) });
+      series.push({ name: p.product_id, type: "line", data: pts.map(pt => [pt.collected_at.slice(0, 16).replace("T", " "), pt.value]) });
     } catch (e) { /* 单个产品失败不影响整体 */ }
   }
+  // 数据不足时不留一块空白坐标系，改为有信息量的空态
+  if (!series.length) {
+    box.classList.add("is-empty");
+    box.innerHTML =
+      '<div class="chart-empty">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M4 19V5"/><path d="M4 19h16"/><path d="m7.5 14.5 3.5-4 3 2.5 4-5"/></svg>' +
+      "<b>近 7 天暂无趋势数据</b>" +
+      "<span>同一产品积累 2 个以上采集点后，这里会自动绘出指标曲线。</span>" +
+      "</div>";
+    return;
+  }
+  overviewChart = echarts.init(box);
+  const theme = chartTheme();
   overviewChart.setOption({
-    title: { text: "指标总览（近 7 天）", textStyle: { fontSize: 14 } },
-    tooltip: { trigger: "axis" },
-    legend: { top: 0, type: "scroll" },
-    grid: { left: 50, right: 20, top: 36, bottom: 24 },
-    xAxis: { type: "category" },
-    yAxis: { type: "value" },
-    series: series,
+    ...theme,
+    title: {
+      text: "指标总览（近 7 天）",
+      left: 0,
+      top: 0,
+      textStyle: { fontSize: 13.5, fontWeight: 600, color: "#101828", fontFamily: CHART_FONT },
+    },
+    tooltip: {
+      ...theme.tooltip,
+      trigger: "axis",
+      axisPointer: { lineStyle: { color: "#c8d7ff", width: 1 } },
+    },
+    legend: {
+      top: 0,
+      right: 0,
+      type: "scroll",
+      icon: "roundRect",
+      itemWidth: 8,
+      itemHeight: 8,
+      itemGap: 14,
+      textStyle: { color: "#667085", fontSize: 11, fontFamily: CHART_FONT },
+    },
+    grid: { left: 4, right: 24, top: 48, bottom: 4, containLabel: true },
+    xAxis: (() => {
+      const axis = chartAxis({ type: "category", boundaryGap: false });
+      axis.axisLabel.formatter = v => String(v).slice(5, 10);  // 轴上只留"月-日"，完整时间交给 tooltip
+      return axis;
+    })(),
+    yAxis: chartValueAxis({ type: "value" }),
+    series: series.map(s => ({
+      ...s,
+      smooth: .28,
+      showSymbol: false,
+      symbolSize: 6,
+      lineStyle: { width: 2 },
+      emphasis: { focus: "series" },
+    })),
   }, true);
 }
 

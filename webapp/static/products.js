@@ -23,7 +23,7 @@ async function loadProducts() {
       (p.active
         ? '<button class="btn" data-action="product-pause" data-pid="' + pid + '">暂停</button> '
         : '<button class="btn ok" data-action="product-resume" data-pid="' + pid + '">恢复</button> ') +
-      '<button class="btn" data-action="product-detail" data-pid="' + pid + '">详情</button>"' +
+      '<button class="btn" data-action="product-detail" data-pid="' + pid + '">详情</button>' +
       "</td></tr>" +
       '<tr id="detail-' + pid + '" class="detail-row" hidden><td colspan="5">加载中…</td></tr>'
     );
@@ -89,7 +89,7 @@ async function toggleDetail(pid) {
     toast("告警加载失败：" + e.message, "error");
     return;
   }
-  boxes.push('<h2 style="margin:10px 0 6px;font-size:13px">最近告警</h2><table class="table"><tbody>' +
+  boxes.push('<h2>最近告警</h2><table class="table"><tbody>' +
     (alerts.alerts.length ? alerts.alerts.map(a =>
       "<tr><td>" + fmtTime(a.created_at) + "</td><td>" + esc(a.alert_type) + "</td><td>" +
       sevBadge(a.severity) + "</td><td>" + esc(a.detail) + "</td></tr>").join("")
@@ -97,14 +97,26 @@ async function toggleDetail(pid) {
   box.innerHTML = boxes.join("");
   if (numeric.length >= 2) {
     chart = echarts.init(box.querySelector("[id^=chart-]"));
+    const theme = chartTheme();
     chart.setOption({
-      tooltip: { trigger: "axis" },
-      grid: { left: 50, right: 20, top: 16, bottom: 24 },
-      xAxis: { type: "category" },
-      yAxis: { type: "value" },
+      ...theme,
+      tooltip: { ...theme.tooltip, trigger: "axis" },
+      grid: { left: 4, right: 24, top: 18, bottom: 4, containLabel: true },
+      xAxis: (() => {
+        const axis = chartAxis({ type: "category", boundaryGap: false });
+        axis.axisLabel.formatter = v => String(v).slice(5, 10);
+        return axis;
+      })(),
+      yAxis: chartValueAxis({ type: "value" }),
       series: [{
-        name: s.metric, type: "line", data: numeric.map(pt => [pt.collected_at.slice(0, 16), pt.value]),
-        markLine: s.baseline == null ? undefined : { data: [{ yAxis: s.baseline }], lineStyle: { type: "dashed" }, label: { formatter: "基线 " + s.baseline } },
+        name: s.metric, type: "line", data: numeric.map(pt => [pt.collected_at.slice(0, 16).replace("T", " "), pt.value]),
+        smooth: .28, showSymbol: false, symbolSize: 6, lineStyle: { width: 2 },
+        areaStyle: chartArea("#2f5cf6", .14),
+        markLine: s.baseline == null ? undefined : {
+          data: [{ yAxis: s.baseline }],
+          lineStyle: { type: "dashed", color: "#f79009", width: 1 },
+          label: { formatter: "基线 " + s.baseline, color: "#b54708", fontSize: 11 },
+        },
       }],
     });
     chartResizeHandler = () => chart.resize();

@@ -39,6 +39,51 @@ function sevBadge(s) {
   return '<span class="badge ' + (m[s] || "info") + '">' + esc(s) + "</span>";
 }
 
+// --- 图表统一视觉 ---------------------------------------------------------
+// ECharts 读不到 CSS 变量，这里显式对齐 app.css 的设计 token。
+const CHART_FONT = '"Inter","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+
+function chartTheme() {
+  return {
+    color: ["#2f5cf6", "#12b3a4", "#f79009", "#7a5af8", "#d92d20", "#0ba5ec", "#475467"],
+    textStyle: { fontFamily: CHART_FONT, color: "#667085" },
+    tooltip: {
+      backgroundColor: "rgba(255,255,255,.98)",
+      borderColor: "#e6e9ef",
+      borderWidth: 1,
+      padding: [8, 11],
+      textStyle: { color: "#101828", fontSize: 12, fontFamily: CHART_FONT },
+      extraCssText: "border-radius:10px;box-shadow:0 16px 40px -12px rgba(16,24,40,.22);",
+    },
+  };
+}
+
+function chartAxis(extra) {
+  return Object.assign({
+    axisLine: { lineStyle: { color: "#e6e9ef" } },
+    axisTick: { show: false },
+    axisLabel: { color: "#6b7789", fontSize: 11, fontFamily: CHART_FONT },
+    splitLine: { show: false },
+  }, extra || {});
+}
+
+function chartValueAxis(extra) {
+  return chartAxis(Object.assign({
+    splitLine: { show: true, lineStyle: { color: "#eef1f6", type: "dashed" } },
+  }, extra || {}));
+}
+
+function chartArea(hex, alphaTop) {
+  const n = parseInt(String(hex).replace("#", ""), 16);
+  const rgba = a => "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
+  return {
+    color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+      { offset: 0, color: rgba(alphaTop == null ? .18 : alphaTop) },
+      { offset: 1, color: rgba(0) },
+    ]),
+  };
+}
+
 function toast(message, kind = "info") {
   const root = document.getElementById("toast-root");
   if (!root) return;

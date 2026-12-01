@@ -3,7 +3,7 @@
 <div class="page-head"><h1>告警</h1></div>
 <div id="hitl-section" class="banner" hidden></div>
 <div class="panel">
-  <div class="form-grid">
+  <div class="form-grid filter-bar">
     <select id="filter-days">
       <option value="1">1 天</option>
       <option value="7" selected>7 天</option>
@@ -18,10 +18,12 @@
     <input id="filter-product" type="text" placeholder="产品 ID 筛选">
     <button class="btn" id="btn-refresh-alerts">刷新</button>
   </div>
-  <table class="table">
-    <thead><tr><th>时间</th><th>产品</th><th>类型</th><th>级别</th><th>详情</th><th>通知</th></tr></thead>
-    <tbody id="alerts-tbody"></tbody>
-  </table>
+  <div class="table-wrap">
+    <table class="table table-actions">
+      <thead><tr><th>时间</th><th>产品</th><th>类型</th><th>级别</th><th>详情</th><th>通知</th></tr></thead>
+      <tbody id="alerts-tbody"></tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}
 {% block scripts %}

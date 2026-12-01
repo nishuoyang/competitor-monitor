@@ -39,22 +39,26 @@
   </div>
   <p class="muted" id="schedule-status" role="status"></p>
 </div>
-<div id="chart-overview" class="panel" style="height:320px"></div>
+<div id="chart-overview" class="panel chart-panel"></div>
 <div class="panel">
   <h2>最近告警</h2>
-  <table class="table">
-    <thead><tr><th>时间</th><th>产品</th><th>类型</th><th>级别</th><th>详情</th></tr></thead>
-    <tbody id="recent-alerts"></tbody>
-  </table>
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>时间</th><th>产品</th><th>类型</th><th>级别</th><th>详情</th></tr></thead>
+      <tbody id="recent-alerts"></tbody>
+    </table>
+  </div>
 </div>
 <div class="panel">
   <h2>最近巡检</h2>
-  <table class="table">
-    <thead>
-      <tr><th>时间</th><th>产品</th><th>结果</th><th>耗时</th><th>说明</th></tr>
-    </thead>
-    <tbody id="recent-checks"></tbody>
-  </table>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr><th>时间</th><th>产品</th><th>结果</th><th>耗时</th><th>说明</th></tr>
+      </thead>
+      <tbody id="recent-checks"></tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}
 {% block scripts %}

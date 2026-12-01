@@ -4,20 +4,46 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>竞品监控管理台</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Ctext x='16' y='23' font-size='19' text-anchor='middle' fill='white'%3EC%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f5cf6'/%3E%3Cpath d='M5 16h5.2l2.6-7 4.4 14 2.6-7H27' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/app.css?v={{ asset_version }}">
 </head>
 <body>
 <div class="layout">
   <aside class="sidebar">
-    <div class="brand">📡 竞品监控</div>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3.6l2.2-6 4.4 12 2.2-6H21"/></svg>
+      </span>
+      <span class="brand-copy">
+        竞品监控
+        <span class="brand-sub">Competitor Monitor</span>
+      </span>
+    </div>
     <nav aria-label="主导航">
-      <a href="/" class="{{ 'active' if active == 'dashboard' else '' }}">📊 概览</a>
-      <a href="/products" class="{{ 'active' if active == 'products' else '' }}">📦 产品</a>
-      <a href="/alerts" class="{{ 'active' if active == 'alerts' else '' }}">🔔 告警</a>
-      <a href="/reports" class="{{ 'active' if active == 'reports' else '' }}">📄 报告</a>
-      <a href="/notifications" class="{{ 'active' if active == 'notifications' else '' }}">📮 通知</a>
-      <a href="/appstore" class="{{ 'active' if active == 'appstore' else '' }}">App Store</a>
+      <a href="/" class="{{ 'active' if active == 'dashboard' else '' }}">
+        <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/></svg></span>
+        <span>概览</span>
+      </a>
+      <a href="/products" class="{{ 'active' if active == 'products' else '' }}">
+        <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8.5 12 3 3 8.5v7L12 21l9-5.5v-7Z"/><path d="m3 8.5 9 5.5 9-5.5"/><path d="M12 14v7"/></svg></span>
+        <span>产品</span>
+      </a>
+      <a href="/alerts" class="{{ 'active' if active == 'alerts' else '' }}">
+        <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8.5a6 6 0 1 0-12 0c0 5-2 6.5-2 6.5h16s-2-1.5-2-6.5"/><path d="M13.7 19a2 2 0 0 1-3.4 0"/></svg></span>
+        <span>告警</span>
+      </a>
+      <a href="/reports" class="{{ 'active' if active == 'reports' else '' }}">
+        <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h4"/></svg></span>
+        <span>报告</span>
+      </a>
+      <a href="/notifications" class="{{ 'active' if active == 'notifications' else '' }}">
+        <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 3.5 2.5 10.6l7.4 2.6 2.6 7.4 9-17.1Z"/><path d="m9.9 13.2 4.6-4.6"/></svg></span>
+        <span>通知</span>
+      </a>
+      <a href="/appstore" class="{{ 'active' if active == 'appstore' else '' }}">
+        <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="3.2"/><path d="M10.6 18.4h2.8"/></svg></span>
+        <span>App Store</span>
+      </a>
     </nav>
     <div id="hitl-badge" class="hitl-badge" hidden></div>
   </aside>
